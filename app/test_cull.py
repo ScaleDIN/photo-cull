@@ -199,6 +199,37 @@ class Workflow(unittest.TestCase):
         self.assertGreater(score, 55)
         self.assertFalse(flag)
 
+    def test_smooth_pictures_are_not_called_shaken(self):
+        img = np.full((2400, 3600), 200, np.uint8)  # a drawing: clean outlines in few directions, no texture
+        rng = np.random.default_rng(3)
+        for level in (150, 110, 70, 30):
+            for x in range(0, 3600, 60):
+                y = 600 + (150 - level) * 12 + int(rng.integers(-80, 80))
+                cv2.fillPoly(img, [np.int32([[x - 50, y + 160], [x + 50, y + 160], [x, y]])], level, cv2.LINE_AA)
+            cv2.rectangle(img, (0, 600 + (150 - level) * 12 + 100), (3600, 2400), level, -1)
+        smooth = cv2.cvtColor(cv2.resize(scene(41), (3600, 2400), interpolation=cv2.INTER_CUBIC), cv2.COLOR_BGR2GRAY)
+        smooth = cv2.bilateralFilter(smooth, 9, 25, 4)  # noise removal, as in phones
+        for name, g in (("drawing", img), ("smoothed", smooth)):
+            with self.subTest(name):
+                score, _, _, _, shaken = analyze.focus(g)
+                self.assertGreater(score, 55)
+                self.assertFalse(shaken)
+
+    def test_results_from_versions_that_overdid_shake(self):
+        self.lib.decide({self.all["sharp.jpg"]["id"]: "keep"})
+        with self.lib.db as db:
+            db.execute("UPDATE shots SET sharp=20, shaken=1 WHERE path LIKE '%sharp.jpg'")
+            db.execute("PRAGMA user_version=0")
+        lib = Library(self.root, os.path.join(self.tmp, "data"))
+        try:
+            lib.scan(["Astro*"])
+            s = next(s for s in lib.blurry(101, 0, False) if s["name"] == "sharp.jpg")
+            self.assertEqual((s["sharp"], s["shaken"], s["decision"]), (self.all["sharp.jpg"]["sharp"], False, "keep"))
+            lib.scan(["Astro*"])
+            self.assertEqual(lib.status["total"], 1)  # only the broken file is tried again
+        finally:
+            lib.db.close()
+
     def test_possible_edits_are_flagged(self):
         flags = {g["items"][0]["folder"]: g["versions"] for g in self.lib.duplicates(0, True)["groups"]}
         self.assertEqual(flags, {"bracket": False, "burst": False, "flight": False, "copies": True})

@@ -74,6 +74,9 @@ class Library:
             if "shaken" not in columns:
                 self.db.execute("ALTER TABLE shots ADD COLUMN shaken INT")
                 self.db.execute("UPDATE shots SET sharp=NULL WHERE sharp>=40 AND unsure=0")
+            elif self.db.execute("PRAGMA user_version").fetchone()[0] < 1:  # versions 2 and 3 called some sharp pictures shaken
+                self.db.execute("UPDATE shots SET sharp=NULL WHERE sharp<60 AND unsure=0")
+            self.db.execute("PRAGMA user_version=1")
         self.lock = threading.RLock()
         self.stop = threading.Event()
         self.status = dict(phase="idle", found=0, total=0, done=0, errors=0, unreadable=[], message="", eta=None)

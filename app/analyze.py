@@ -179,8 +179,21 @@ def _shake_filters():
     return window, masks(.02, .06), masks(.10, .22)
 
 
-def shake_limit(gray_full):
-    """Highest score a photo deserves given its shake or movement blur, 0-100 (100 = no sign of it).
+def _outlines(gray):
+    """How steep the clearest outlines are in the softest direction, and that compared with the sharpest one."""
+    g = cv2.GaussianBlur(gray, (0, 0), 0.8).astype(np.float32)
+    gx, gy = cv2.Sobel(g, cv2.CV_32F, 1, 0, scale=1 / 8), cv2.Sobel(g, cv2.CV_32F, 0, 1, scale=1 / 8)
+    mag, k = cv2.magnitude(gx, gy), np.ones((13, 13), np.uint8)
+    span = cv2.dilate(g, k) - cv2.erode(g, k)
+    ridge = (span > 40) & (mag > .04 * span) & (mag >= cv2.dilate(mag, np.ones((5, 5), np.uint8)))
+    direction = (np.degrees(np.arctan2(gy[ridge], gx[ridge])) % 180 + 11.25) // 22.5 % 8
+    steep = mag[ridge] / span[ridge]
+    found = [np.percentile(steep[direction == d], 95) for d in range(8) if (direction == d).sum() >= 150]
+    return (min(found), min(found) / max(found)) if len(found) >= 6 else (1.0, 1.0)
+
+
+def shake_limit(gray_full, score):
+    """Highest score a photo deserves given its edge score and its shake or movement blur, 0-100 (100 = no sign of it).
 
     Edges that run along a shake stay sharp, so the edge score can miss it. Here each area with structure
     in all directions is asked how much fine detail it has in its weakest direction. A photo is shaken if
@@ -210,7 +223,13 @@ def shake_limit(gray_full):
         return 100.0
     best = np.sort(r.min(1))[-5:].mean()
     shared = np.ptp(np.median(r - r.mean(1, keepdims=True), 0))
-    return float(np.clip(40 + (3.05 - (shared - best)) * 60, 0, 100))
+    limit = float(np.clip(40 + (3.05 - (shared - best)) * 60, 0, 100))
+    if limit >= score:
+        return limit
+    # Noise removal and drawings lack fine detail too. In a shaken photo the outlines are also soft in one direction.
+    softest, evenness = _outlines(g)
+    doubt = max((score - 73.5) / 4.5, (softest - .235) / .02, (evenness - .68) / .07)
+    return limit + (100 - limit) * float(np.clip(doubt, 0, 1))
 
 
 def focus(gray_full):
@@ -237,7 +256,7 @@ def focus(gray_full):
         crop = gray_full[r * h // rows:(r + 1) * h // rows, c * w // cols:(c + 1) * w // cols]
         fine.append(max(0.0, _tile_scores(crop, 1, 1)[0]))
     score, fine = min(100.0, score), min(100.0, float(np.mean(fine)))
-    limit = shake_limit(gray_full)
+    limit = shake_limit(gray_full, score)
     return min(score, limit), min(fine, limit), lift > MAX_LIFT or len(best) < 5, lift > 1, limit < min(score, 40)
 
 
