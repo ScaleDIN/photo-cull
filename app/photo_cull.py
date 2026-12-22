@@ -15,6 +15,7 @@ from urllib.parse import parse_qsl, urlsplit
 import cv2
 
 import analyze as A
+import update
 from library import Library
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -88,10 +89,19 @@ def find_port(first, count=10):
 class App:
     def __init__(self, data):
         self.data, self.lib, self.worker = data, None, None
-        self.lock, self.picking = threading.Lock(), threading.Lock()
+        self.lock, self.picking, self.updating = threading.Lock(), threading.Lock(), threading.Lock()
+        self.version, self.newer, self.exit_code = update.current(), None, 0
 
     def busy(self):
         return bool(self.worker and self.worker.is_alive())
+
+    def look_for_update(self):
+        if update.possible(BASE) and not self.newer:
+            try:
+                self.newer = update.check()
+            except (OSError, ValueError, KeyError, TypeError):
+                pass  # no internet, or GitHub is unavailable: try again next time
+        return dict(version=self.version, newer=self.newer)
 
     def scan(self, root, exclude):
         with self.lock:
@@ -150,6 +160,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(f.read(), "text/html; charset=utf-8")
         if p == "/api/summary":
             return self.send(lib.summary() if lib else dict(root=None))
+        if p == "/api/update":
+            return self.send(self.server.app.look_for_update())
         if not lib:
             return self.send(dict(error="Scan a folder first."), code=409)
         if p == "/api/blurry":
@@ -193,6 +205,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(dict(root=pick_folder(data.get("start", ""))))
             finally:
                 app.picking.release()
+        if self.path == "/api/update":
+            return self.update(app)
         if not lib:
             return self.send(dict(error="Scan a folder first."), code=409)
         if self.path != "/api/stop" and self.headers.get("X-Library") != lib.key:
@@ -212,6 +226,28 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send(dict(error="Wait for the scan to finish or stop it first."), code=409)
                 return self.send(lib.move_marked() if self.path == "/api/move" else lib.restore())
         self.send(dict(error="not found"), code=404)
+
+    def update(self, app):
+        if not update.possible(BASE):
+            return self.send(dict(error="This copy can't update itself. Download the new version instead."), code=409)
+        if not app.updating.acquire(blocking=False):
+            return self.send(dict(error="The update is already running."), code=409)
+        try:
+            with app.lock:  # no check or move can start while files are replaced
+                if app.busy():
+                    return self.send(dict(error="Wait until your photos are checked, or press Stop first."), code=409)
+                try:
+                    version = update.install(BASE)
+                except OSError as e:
+                    return self.send(dict(error=str(e)), code=500)
+                app.exit_code = update.RESTART
+                self.close_connection = True
+                try:
+                    self.send(dict(version=version))
+                finally:
+                    self.server.shutdown()
+        finally:
+            app.updating.release()
 
 
 def main():
@@ -233,12 +269,18 @@ def main():
     server.app = App(a.data)
     print(f"Photo Cull is running.\n\nKeep this window open while you use it. To stop, close this window."
           f"\nIf your browser didn't open, go to {url}", flush=True)
-    if not a.no_browser:
+    # After an update, the page that is already open reloads itself, unless the address had to change
+    reloads = os.environ.get("PHOTO_CULL_UPDATED") == "1" and server.server_address[1] == a.port
+    if not a.no_browser and not reloads:
         webbrowser.open(url)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
+    server.server_close()
+    if server.app.exit_code:
+        print("\nUpdated. Starting the new version...\n", flush=True)
+    sys.exit(server.app.exit_code)
 
 
 if __name__ == "__main__":

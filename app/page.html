@@ -23,6 +23,8 @@ nav{display:flex;flex-wrap:wrap;gap:4px}
 nav button{background:none;border-color:transparent;color:var(--dim)}
 nav button[aria-current=true]{color:var(--text);background:var(--panel);border-color:var(--line)}
 #state{margin-left:auto;color:var(--dim);font-size:13px}
+#update{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;padding:10px 20px;background:var(--panel);border-bottom:1px solid var(--line)}
+#update p{margin:0}
 main{padding:20px;max-width:1700px;margin:auto}
 .bar{display:flex;flex-wrap:wrap;gap:12px 20px;align-items:center;margin-bottom:18px}
 .note+.bar{margin-top:14px}
@@ -79,6 +81,7 @@ ul{padding-left:18px}
   </nav>
   <span id="state" role="status"></span>
 </header>
+<div id="update" role="status" hidden></div>
 <main id="main"></main>
 <div id="view" hidden role="dialog" aria-label="Photo viewer">
   <div id="stage"><span id="wait">Loading the full photo…</span><img id="big" alt="" draggable="false"></div>
@@ -308,6 +311,26 @@ async function marked(){
   if(!r.items.length) grid.append(el('p',{className:'note',textContent:'Nothing is marked for removal.'}));
 }
 
+async function lookForUpdate(){
+  let r; try{r=await get('/api/update')}catch(e){return}
+  if(!r.newer) return;
+  const box=$('#update'), text=el('p',{textContent:'A new version is available. '+r.newer.notes});
+  const later=el('button',{textContent:'Not now',onclick:()=>{box.hidden=true}});
+  const go=el('button',{className:'primary',textContent:'Update',onclick:async()=>{
+    go.disabled=later.disabled=true; text.textContent='Updating. Your choices are kept. This page comes back by itself when the new version is ready.';
+    try{await post('/api/update')}
+    catch(e){go.disabled=later.disabled=false; text.textContent='The update was not installed: '+e.message.replace(/\.?$/,'.'); return}
+    clearTimeout(timer);
+    for(let i=0;i<300;i++){
+      await new Promise(f=>setTimeout(f,1000));
+      try{if((await get('/api/update')).version!==r.version) return location.reload()}catch(e){}
+      if(i===20) text.textContent='The new version is still getting ready. The black window shows what it is doing.';
+    }
+    text.textContent='The new version did not start. Close the black window, then double-click Start Photo Cull.';
+  }});
+  box.replaceChildren(text,go,later); box.hidden=false;
+}
+
 // ---- viewer: zoom and position carry over between photos, so duplicates can be compared ----
 let at=0, list=[], zoom=false, cx=.5, cy=.5, drag=null, returnTo;
 const big=$('#big'), stage=$('#stage');
@@ -346,6 +369,7 @@ addEventListener('keydown',e=>{
 });
 $('#tabs').onclick=e=>{if(e.target.dataset.tab) open(e.target.dataset.tab)};
 refresh().then(()=>open(sum.photos?'blurry':'setup'));
+lookForUpdate();
 </script>
 </body>
 </html>

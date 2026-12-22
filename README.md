@@ -7,6 +7,7 @@ duplicates, shows them to you in your browser, and lets you choose which to keep
 - **You can ask an AI for suggestions.** It's optional, and [works with the assistant you already use](#get-suggestions-from-an-ai-assistant).
 - **Nothing is deleted.** Photos you remove are moved to a separate folder, and you can put them back.
 - **It's private.** Everything runs on your own computer. Your photos are not uploaded anywhere.
+  When it starts, it only asks GitHub whether there is a newer version.
 
 ![The Out of focus tab, showing the four softest photos with Keep and Remove buttons](docs/out-of-focus.jpg)
 
@@ -140,8 +141,11 @@ Then open **3. Remove** and press **Put back**.
 They may be damaged or an unusual type. It leaves them where they are.
 
 **How do I get a newer version?**
-Download it again and unzip it to a new folder. To keep your choices, close the app and copy the `data` folder from the
-old folder to the new one.
+When there is one, the app shows a line at the top of the page. Press **Update**. Your choices are kept, and the page
+comes back by itself. After some updates, the app checks your photos again.
+
+If you never see that line, your copy may be too old to update itself. Download the app again and unzip it to a new
+folder. To keep your choices, close the app and copy the `data` folder from the old folder to the new one.
 
 **What can it miss?**
 Slight camera shake, and one blurred person in an otherwise sharp photo, are easy to miss. Burst photos may not be grouped if
@@ -155,10 +159,13 @@ the view changed a lot between shots. Check a photo yourself before you remove i
 | `app/library.py` | Scans folders, saves choices, moves photos and puts them back |
 | `app/analyze.py` | Measures sharpness and finds similar photos |
 | `app/page.html` | The page you see in the browser |
+| `app/update.py` | Looks for a newer version and installs it |
+| `app/version.json` | The version number and a short note about what changed |
 
 Run `Start Photo Cull.cmd` once to install everything, then run the tests with
 `python\tools\python.exe -m unittest discover app`. To see the start options, run `"Start Photo Cull.cmd" --help`.
-If there is a `.venv` folder, the start file uses that instead of its own copy of Python.
+To offer a change to everyone, raise the number in `app/version.json` and push to `main`. A copy with a `.git` folder
+never updates itself. If there is a `.venv` folder, the start file uses that instead of its own copy of Python.
 
 ## License
 
