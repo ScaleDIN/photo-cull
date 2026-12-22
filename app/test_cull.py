@@ -3,6 +3,7 @@ import http.client
 import json
 import os
 import shutil
+import socket
 import tempfile
 import threading
 import unittest
@@ -15,7 +16,7 @@ from PIL import Image
 
 import analyze
 from library import REMOVED, Library
-from photo_cull import App, Handler
+from photo_cull import App, Handler, find_port
 
 
 def scene(seed, w=2400, h=1600):
@@ -254,6 +255,37 @@ class Workflow(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+    def test_another_program_on_the_port(self):
+        for address in ("127.0.0.1", "0.0.0.0"):
+            with self.subTest(address), socket.socket() as other:
+                other.bind((address, 0))
+                other.listen()
+                threading.Thread(target=self.not_a_website, args=(other,), daemon=True).start()
+                port = other.getsockname()[1]
+                server, url = find_port(port)
+                self.assertIsNone(url)
+                self.assertGreater(server.server_address[1], port)
+                server.app = App(self.tmp)
+                threading.Thread(target=server.serve_forever, daemon=True).start()
+                try:  # a second start finds the copy that is open, even though it moved to another port
+                    again, url = find_port(port)
+                    self.assertIsNone(again)
+                    self.assertEqual(url, f"http://127.0.0.1:{server.server_address[1]}/")
+                finally:
+                    server.shutdown()
+                    server.server_close()
+
+    @staticmethod
+    def not_a_website(listener):
+        try:
+            while True:
+                c = listener.accept()[0]
+                c.recv(1000)
+                c.sendall(b"hello\r\n")
+                c.close()
+        except OSError:
+            pass
 
     def test_failed_move_keeps_pair_together(self):
         before = tree(self.root)

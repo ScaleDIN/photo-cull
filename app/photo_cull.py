@@ -2,11 +2,13 @@
 import argparse
 import json
 import os
+import socket
 import subprocess
 import sys
 import threading
 import urllib.request
 import webbrowser
+from http.client import HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qsl, urlsplit
 
@@ -30,6 +32,7 @@ if ($d.ShowDialog($top) -eq 'OK') {
   [Console]::Write($d.SelectedPath)
 }
 """
+PORT = 43117  # an unusual number, so other programs are unlikely to want it
 
 
 def pick_folder(start):
@@ -42,15 +45,44 @@ def pick_folder(start):
 
 
 class Server(ThreadingHTTPServer):
-    allow_reuse_address = False  # on Windows, True would let two copies share one address
+    allow_reuse_address = False
+
+    def server_bind(self):
+        # Windows can let two programs share one port, so first make sure nobody has it on any address
+        for s in (socket.socket(), self.socket):
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            if s is not self.socket:
+                with s:
+                    s.bind(("", self.server_address[1]))
+        super().server_bind()
 
 
 def already_running(url):
     try:
         with urllib.request.urlopen(url, timeout=3) as r:
             return b"<title>Photo Cull</title>" in r.read(2000)
-    except OSError:
+    except (OSError, HTTPException):
         return False
+
+
+def find_port(first, count=10):
+    """Return (server, None) on the first free port, or (None, address) if Photo Cull is already open."""
+    server = None
+    for port in range(first, first + count):
+        try:
+            s = Server(("127.0.0.1", port), Handler)
+        except OSError:  # taken, perhaps by an earlier start of this app
+            url = f"http://127.0.0.1:{port}/"
+            if already_running(url):
+                if server:
+                    server.server_close()
+                return None, url
+            continue
+        if server:
+            s.server_close()
+        else:
+            server = s
+    return server, None
 
 
 class App:
@@ -184,21 +216,20 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--port", type=int, default=8765)
+    ap.add_argument("--port", type=int, default=PORT, help="first port to try; the next free one is used if it is taken")
     ap.add_argument("--data", default=os.path.join(BASE, "data"),
                     help="where scan results, thumbnails and decisions are kept")
     ap.add_argument("--no-browser", action="store_true")
     a = ap.parse_args()
-    url = f"http://127.0.0.1:{a.port}/"
-    try:
-        server = Server(("127.0.0.1", a.port), Handler)
-    except OSError:
-        if not already_running(url):
-            sys.exit(f"Another program is using the address Photo Cull needs ({url}). Restart the computer and try again.")
+    server, url = find_port(a.port)
+    if url:
         print("Photo Cull is already open. Showing it in your browser.")
         if not a.no_browser:
             webbrowser.open(url)
         return
+    if not server:
+        sys.exit("Other programs are using every address Photo Cull tried. Restart the computer and try again.")
+    url = f"http://127.0.0.1:{server.server_address[1]}/"
     server.app = App(a.data)
     print(f"Photo Cull is running.\n\nKeep this window open while you use it. To stop, close this window."
           f"\nIf your browser didn't open, go to {url}", flush=True)
