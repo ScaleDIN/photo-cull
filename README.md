@@ -37,12 +37,20 @@ suggested as the photo to keep. If they are about equally sharp, the larger one 
 
 ![The Duplicates tab, showing a burst of three photos with the sharpest marked Keep and the others Remove](docs/duplicates.jpg)
 
-Two labels tell you to look more closely:
+Three labels tell you to look more closely:
 
+- **Something moved:** the photos show different moments, such as a bird taking off. The app can't tell which moment you
+  want, so it suggests nothing and shows them in the order you took them. Keep your favourites, then press
+  **Remove all except the ones I kept**.
 - **This may be a bracket:** the photos have different brightness. You may have taken them on purpose to combine later.
 - **One may be an edit:** the photos have different sizes or are in different folders.
 
 The button that accepts all suggestions on the page skips groups with these labels.
+
+**Want a second opinion?** Press **Save a summary for an AI assistant**. It saves a short text file and preview sheets of the
+groups you haven't finished in the `review` folder next to the app. Nothing is sent anywhere. You can then give
+those files to any AI tool that can read images. The summary tells it what to do. If the tool runs online, the files you
+give it leave your computer.
 
 ### 3. Remove
 

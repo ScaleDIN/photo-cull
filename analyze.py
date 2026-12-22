@@ -11,7 +11,7 @@ import exifread
 import numpy as np
 import pillow_heif
 import rawpy
-from PIL import Image, ImageOps
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 pillow_heif.register_heif_opener()
 cv2.setNumThreads(1)  # parallelism comes from the scanner's worker threads
@@ -207,6 +207,40 @@ def mixed_exposure(members):
     return max(b) > 1.3 * min(b) and max(b) - min(b) > 8
 
 
+# Tuned on 73 real bursts of a kingfisher: every flight and dive group exceeded one of these.
+MOVED_CHANGE = 25   # strongest local change between two frames, in Lab colour units
+MOVED_FRAMING = .12  # share of the view lost because the camera followed something
+
+
+def motion_view(thumb):
+    m = fit(cv2.imdecode(np.frombuffer(thumb, np.uint8), cv2.IMREAD_REDUCED_COLOR_2), 180)
+    return cv2.GaussianBlur(cv2.cvtColor(m, cv2.COLOR_BGR2LAB), (0, 0), 1).astype(np.float32)
+
+
+def something_moved(a, b):
+    """Whether two look-alike frames differ in content, such as a bird that has flown off."""
+    h, w = a.shape[:2]
+    if abs(b.shape[1] / b.shape[0] - w / h) > .03:
+        return True
+    if b.shape != a.shape:
+        b = cv2.resize(b, (w, h), interpolation=cv2.INTER_AREA)
+    la, lb = (v[..., 0] - cv2.GaussianBlur(v[..., 0], (0, 0), 17) for v in (a, b))
+    (dx, dy), _ = cv2.phaseCorrelate(la, lb, cv2.createHanningWindow((w, h), cv2.CV_32F))
+    dx, dy = round(dx), round(dy)
+    if 1 - (1 - abs(dx) / w) * (1 - abs(dy) / h) > MOVED_FRAMING:
+        return True
+    a = a[max(0, -dy):h - max(0, dy), max(0, -dx):w - max(0, dx)]
+    b = b[max(0, dy):h - max(0, -dy), max(0, dx):w - max(0, -dx)]
+    b = b + (np.median(a, (0, 1)) - np.median(b, (0, 1)))
+    k = np.ones((7, 7), np.uint8)  # ignore changes that a 3-pixel nudge would explain
+
+    def outside(p, q):
+        return np.maximum(0, np.maximum(p - cv2.dilate(q, k), cv2.erode(q, k) - p))
+
+    change = np.sqrt((np.maximum(outside(a, b), outside(b, a)) ** 2).sum(2))
+    return float(cv2.blur(change, (9, 9)).max()) > MOVED_CHANGE
+
+
 def mixed_versions(members):
     """Different files at different sizes or in different folders: one may be an edited export."""
     if len({m["chash"] for m in members}) == 1:
@@ -228,6 +262,25 @@ def pick_best(members):
     top = max(val(m) for m in pool)
     return max((m for m in pool if val(m) >= top * 0.95),
                key=lambda m: (m["kind"] == "both", m["w"] * m["h"], m["size"], -len(m["path"]), m["path"]))
+
+
+SHEET_COLUMNS, SHEET_ROWS = 6, 7
+
+
+def sheet(cells, w=250, h=190):
+    """Labelled preview grid from (label, thumbnail, highlighted) entries."""
+    rows = -(-len(cells) // SHEET_COLUMNS)
+    page = Image.new("RGB", (SHEET_COLUMNS * w, rows * h), (30, 30, 30))
+    draw, font = ImageDraw.Draw(page), ImageFont.load_default(14)
+    for n, (label, thumb, marked) in enumerate(cells):
+        x, y = n % SHEET_COLUMNS * w, n // SHEET_COLUMNS * h
+        im = Image.open(io.BytesIO(thumb))
+        im.thumbnail((w - 8, h - 28))
+        page.paste(im, (x + 4, y + 22))
+        draw.text((x + 4, y + 3), label if len(label) < 32 else label[:14] + "..." + label[-14:], (255, 255, 255), font)
+        if marked:
+            draw.rectangle((x + 2, y + 20, x + 5 + im.width, y + 23 + im.height), outline=(255, 215, 0), width=3)
+    return page
 
 
 BURST_SECONDS = 10

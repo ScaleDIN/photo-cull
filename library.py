@@ -3,6 +3,7 @@ import fnmatch
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import threading
 import time
@@ -64,6 +65,7 @@ class Library:
         self.status = dict(phase="idle", found=0, total=0, done=0, errors=0, unreadable=[], message="", eta=None)
         self.groups = []
         self.stamp = 0
+        self.moved_cache = {}
 
     # ---------- scan ----------
 
@@ -227,27 +229,93 @@ class Library:
         rows = self._rows(f"{which}{extra} ORDER BY sharp,id LIMIT 60 OFFSET ?", (limit, offset))
         return [self.public(s) for s in rows]
 
-    def duplicates(self, offset, hide_decided):
+    def moved(self, best, members):
+        """Compare the would-be keeper with each other member; results are remembered."""
+        view = None
+        for m in members:
+            if m["chash"] == best["chash"]:
+                continue
+            pair = (best["chash"], m["chash"])
+            if pair not in self.moved_cache:
+                if view is None:
+                    view = A.motion_view(self.thumb(best["id"]))
+                self.moved_cache[pair] = A.something_moved(view, A.motion_view(self.thumb(m["id"])))
+            if self.moved_cache[pair]:
+                return True
+        return False
+
+    def open_groups(self, hide_decided):
         """Groups still worth reviewing; photos already rejected as blurry drop out."""
         live = {s["id"]: s for s in self._rows("1")}
         out = []
-        for n, ids in enumerate(self.groups):
+        for n, ids in enumerate(self.groups, 1):
             members = [live[i] for i in ids if i in live]
             if hide_decided:
                 members = [m for m in members if m["decision"] != "remove"]
                 if len(members) < 2 or all(m["decision"] for m in members):
                     continue
-            if len(members) < 2:
-                continue
-            out.append((n, members))
-        page = []
-        for n, members in out[offset:offset + 20]:
-            best = A.pick_best(members)
+            if len(members) >= 2:
+                out.append((n, members))
+        return out
+
+    def describe(self, n, members):
+        best = A.pick_best(members)
+        moved = self.moved(best, members)
+        if moved:  # sharpness can't tell which moment matters, so suggest nothing
+            members.sort(key=lambda m: (m["taken"] or 0, m["path"]))
+        else:
             members.sort(key=lambda m: (m is not best, -A.comparable_sharpness(m)))
-            same = len({tuple(sorted((m["srcw"], m["srch"]))) for m in members}) == 1
-            page.append(dict(key=n, best=best["id"], identical=len({m["chash"] for m in members}) == 1,
-                             mixed=A.mixed_exposure(members), versions=A.mixed_versions(members), same_size=same, items=[self.public(m) for m in members]))
-        return dict(total=len(out), groups=page)
+        same = len({tuple(sorted((m["srcw"], m["srch"]))) for m in members}) == 1
+        return dict(key=n, best=None if moved else best["id"], moved=moved,
+                    identical=len({m["chash"] for m in members}) == 1,
+                    mixed=A.mixed_exposure(members), versions=A.mixed_versions(members), same_size=same,
+                    items=[self.public(m) for m in members])
+
+    def duplicates(self, offset, hide_decided):
+        groups = self.open_groups(hide_decided)
+        return dict(total=len(groups), groups=[self.describe(n, m) for n, m in groups[offset:offset + 20]])
+
+    def save_summary(self, base):
+        """Write unfinished groups as a short text file plus preview sheets, for a second opinion."""
+        name = re.sub(r"[^\w -]+", "_", os.path.basename(self.root) or "photos")
+        out = os.path.join(base, f"{name} {self.key[:6]}")
+        os.makedirs(out, exist_ok=True)
+        for f in os.listdir(out):  # sheets from an earlier save
+            if re.fullmatch(r"sheet-\d+\.jpg", f):
+                os.remove(os.path.join(out, f))
+        groups = [self.describe(n, m) for n, m in self.open_groups(True)]
+        lines, cells = [], []
+        for g in groups:
+            notes = [t for k, t in (("identical", "identical copies"), ("moved", "something moved"),
+                                    ("mixed", "exposures differ"), ("versions", "different sizes or folders")) if g[k]]
+            best = next((i["name"] for i in g["items"] if i["id"] == g["best"]), "none")
+            lines += [f"## Group {g['key']}", f"Suggested: {best}. Notes: {', '.join(notes) or 'none'}.", ""]
+            for i in g["items"]:
+                where = "" if i["folder"] == "." else f" in {i['folder']}"
+                lines.append(f"- {i['name']}{where}: sharpness {i['sharp']}, fine detail {i['fine']}, "
+                             f"{i['w']}x{i['h']}" + (f", marked {i['decision']}" if i["decision"] else ""))
+                cells.append((g["key"], i["name"], i["id"], i["id"] == g["best"]))
+            lines.append("")
+        per = A.SHEET_COLUMNS * A.SHEET_ROWS
+        sheets = 0
+        for a in range(0, len(cells), per):
+            sheets += 1
+            part = [(f"{n}: {name}", self.thumb(i), best) for n, name, i, best in cells[a:a + per]]
+            A.sheet(part).save(os.path.join(out, f"sheet-{sheets:02}.jpg"), quality=85)
+        head = ["# Photo Cull summary", "", f"Folder: {self.root}",
+                f"Groups still to decide: {len(groups)}, with {len(cells)} photos.", "",
+                "## What to do", "",
+                "Help the owner choose which photos to keep. For each group, name the best photo or photos by group number",
+                "and file name, with a short reason. Look at the subject, the moment, the pose and the framing. Say so when",
+                "a choice is too close to call or the previews don't show enough. The owner makes the final decision.", "",
+                "## How to read this", "",
+                "The preview sheets (sheet-01.jpg and so on) show the photos in the order listed here. Each label is the group number and file name.",
+                "A yellow frame marks the app's suggestion. It is based on sharpness only and knows nothing about the subject.",
+                "Previews are too small to judge fine focus, so use the numbers (0-100, higher is sharper) or open the original.",
+                ""]
+        with open(os.path.join(out, "summary.md"), "w", encoding="utf-8") as f:
+            f.write("\n".join(head + lines))
+        return dict(path=out, groups=len(groups), sheets=sheets)
 
     def marked(self, offset):
         live = {s["id"]: s["decision"] for s in self._rows("1")}

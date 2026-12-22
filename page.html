@@ -234,9 +234,16 @@ async function dups(){
   const suggest=g=>{const c={};g.items.forEach(s=>c[s.id]=s.id===g.best?'keep':'remove');return c};
   const done=g=>g.items.filter(s=>known.get(s.id).decision!=='remove').length<2||g.items.every(s=>known.get(s.id).decision);
   main.append(el('div',{className:'bar'},count,hideBox('Hide groups I\'ve finished'),
-      el('button',{textContent:'Use suggestion for all untouched groups on this page (skips possible brackets and edits)',onclick:()=>{
-        const c={};for(const g of groups.values()) if(!g.mixed&&!g.versions&&g.items.every(s=>!known.get(s.id).decision)) Object.assign(c,suggest(g)); decide(c)}})),
-    el('p',{className:'note',textContent:'The sharpest photo is suggested as the keeper. When sharpness is about equal, the larger one is. Nothing is marked until you choose.'}),list);
+      el('button',{textContent:'Use suggestion for all untouched groups on this page (skips labelled groups)',onclick:()=>{
+        const c={};for(const g of groups.values()) if(!g.moved&&!g.mixed&&!g.versions&&g.items.every(s=>!known.get(s.id).decision)) Object.assign(c,suggest(g)); decide(c)}})),
+    el('p',{className:'note',textContent:'The sharpest photo is suggested as the keeper. When sharpness is about equal, the larger one is. If something moved between shots, they are shown in the order taken, with no suggestion. Nothing is marked until you choose.'}),list);
+  const note=el('p',{className:'note'});
+  const save=el('button',{textContent:'Save a summary for an AI assistant',onclick:async()=>{
+    save.disabled=true; note.textContent='Saving…';
+    try{const r=await post('/api/save-summary'); note.textContent=`Saved ${plural(r.groups,'group')} to ${r.path}. Nothing was sent anywhere. To get a second opinion, give the files in that folder to any AI tool that can read images.`}
+    catch(e){note.textContent='The summary was not saved: '+e.message}
+    save.disabled=false}});
+  list.before(el('div',{className:'bar'},save,note));
   const load=async()=>{
     const skip=hide?[...groups.values()].filter(done).length:0;
     const r=await get(`/api/duplicates?offset=${groups.size-skip}&hide=${+hide}`); if(my!==seq) return;
@@ -246,9 +253,13 @@ async function dups(){
       groups.set(g.key,g);
       const ids=g.items.map(s=>s.id); shown.push(...ids);
       list.append(el('section',{className:'group'},
-        el('div',{className:'bar'},el('strong',{textContent:g.identical?plural(g.items.length,'identical copy').replace('copys','copies'):plural(g.items.length,'similar photo')}),
+        el('div',{className:'bar'},el('strong',{textContent:'Group '+g.key+': '+(g.identical?plural(g.items.length,'identical copy').replace('copys','copies'):plural(g.items.length,'similar photo'))}),
           g.mixed?el('span',{className:'best',textContent:'Exposures differ: this may be a bracket'}):null,
           g.versions?el('span',{className:'best',textContent:'Different sizes or folders: one may be an edit'}):null,
+          g.moved?el('span',{className:'best',textContent:'Something moved: choose the best moment yourself'}):null,
+          g.moved?el('button',{textContent:'Remove all except the ones I kept',onclick:()=>{
+            if(!ids.some(i=>known.get(i).decision==='keep')) return alert('Choose Keep on at least one photo first.');
+            decide(Object.fromEntries(ids.filter(i=>known.get(i).decision!=='keep').map(i=>[i,'remove'])))}}):
           el('button',{textContent:'Keep suggested, remove the rest',onclick:()=>decide(suggest(g))}),
           el('button',{textContent:'Keep all',onclick:()=>decide(Object.fromEntries(ids.map(i=>[i,'keep'])))})),
         el('div',{className:'grid'},...g.items.map(s=>card(s,{scope:ids,fine:g.same_size,best:s.id===g.best?(g.identical?'Suggested keeper':'Suggested keeper: sharpest'):null})))));

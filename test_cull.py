@@ -68,6 +68,11 @@ def build(root):
     save(root, "under/fog.jpg", fog)
     for n, k in ((1, 1), (2, .6), (3, .35)):
         save(root, f"bracket/e{n}.jpg", (scene(24) * k).astype(np.uint8), f"2020:01:04 10:00:0{n}")
+    for n, x in ((1, 700), (2, 1500), (3, None)):  # bird flies off; the empty frame is the sharpest
+        img = blur(scene(31), 0.1 if x is None else 1.5)
+        if x:
+            cv2.ellipse(img, (x, 800), (170, 90), 20, 0, 360, (230, 140, 20), -1, cv2.LINE_AA)
+        save(root, f"flight/f{n}.jpg", img, f"2020:01:05 10:00:0{n}")
     orig = save(root, "copies/orig.jpg", e, "2020:01:03 10:00:00")
     shutil.copy2(orig, os.path.join(root, "copies/orig copy.jpg"))
     save(root, "copies/small.jpg", cv2.resize(e, (900, 600), interpolation=cv2.INTER_AREA), quality=80)
@@ -115,7 +120,7 @@ class Workflow(unittest.TestCase):
     def test_scan_and_focus(self):
         self.assertEqual(self.lib.status["message"], "Scan complete.")
         self.assertNotIn("stars.jpg", self.all)
-        self.assertEqual(len(self.all), 18)
+        self.assertEqual(len(self.all), 21)
         self.assertEqual(self.lib.summary()["failed"], 1)
         self.assertLess(self.all["soft.jpg"]["sharp"], 45)
         self.assertGreater(self.all["sharp.jpg"]["sharp"], 55)
@@ -129,18 +134,40 @@ class Workflow(unittest.TestCase):
 
     def test_bracket_is_flagged(self):
         flags = {g["items"][0]["folder"]: g["mixed"] for g in self.lib.duplicates(0, True)["groups"]}
-        self.assertEqual(flags, {"bracket": True, "burst": False, "copies": False})
+        self.assertEqual(flags, {"bracket": True, "burst": False, "flight": False, "copies": False})
 
     def test_possible_edits_are_flagged(self):
         flags = {g["items"][0]["folder"]: g["versions"] for g in self.lib.duplicates(0, True)["groups"]}
-        self.assertEqual(flags, {"bracket": False, "burst": False, "copies": True})
+        self.assertEqual(flags, {"bracket": False, "burst": False, "flight": False, "copies": True})
+
+    def test_no_suggestion_when_something_moved(self):
+        groups = {g["items"][0]["folder"]: g for g in self.lib.duplicates(0, True)["groups"]}
+        self.assertTrue(groups["flight"]["moved"])
+        self.assertIsNone(groups["flight"]["best"])
+        self.assertEqual([i["name"] for i in groups["flight"]["items"]], ["f1.jpg", "f2.jpg", "f3.jpg"])
+        self.assertFalse(groups["burst"]["moved"])
+        self.assertFalse(groups["copies"]["moved"])
+
+    def test_saved_summary(self):
+        before = tree(self.root)
+        r = self.lib.save_summary(os.path.join(self.tmp, "review"))
+        self.assertEqual((r["groups"], r["sheets"]), (4, 1))
+        with open(os.path.join(r["path"], "summary.md"), encoding="utf-8") as f:
+            text = f.read()
+        flight = text[text.index("- f1.jpg") - 80:text.index("- f1.jpg")]
+        self.assertIn("Suggested: none. Notes: something moved", flight)
+        self.assertIn("## What to do", text)
+        self.assertIn("Suggested: b2.jpg", text)
+        self.assertEqual(sorted(os.listdir(r["path"])), ["sheet-01.jpg", "summary.md"])
+        self.assertEqual(tree(self.root), before)
 
     def test_duplicates(self):
         got = {frozenset(i["name"] for i in g["items"]): g for g in self.lib.duplicates(0, True)["groups"]}
         self.assertEqual(set(got), {frozenset(["b1.jpg", "b2.jpg", "b3.jpg"]),
                                     frozenset(["orig.jpg", "orig copy.jpg", "small.jpg"]),
-                                    frozenset(["e1.jpg", "e2.jpg", "e3.jpg"])})
-        best = {g["items"][0]["name"] for g in got.values() if not g["mixed"]}
+                                    frozenset(["e1.jpg", "e2.jpg", "e3.jpg"]),
+                                    frozenset(["f1.jpg", "f2.jpg", "f3.jpg"])})
+        best = {g["items"][0]["name"] for g in got.values() if not g["mixed"] and not g["moved"]}
         self.assertEqual(best, {"b2.jpg", "orig.jpg"})
         # rejecting as blurry removes a photo from its duplicate group
         self.lib.decide({self.all["b1.jpg"]["id"]: "remove"})

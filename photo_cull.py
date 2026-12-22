@@ -125,6 +125,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/decide":
             lib.decide(data)
             return self.send({})
+        if self.path == "/api/save-summary":
+            return self.send(lib.save_summary(os.path.join(HERE, "review")))
         if self.path in ("/api/move", "/api/restore"):
             with app.lock:
                 if app.busy():
