@@ -4,6 +4,7 @@ Photo Cull helps you clear out a large photo collection. It finds photos that ar
 duplicates, shows them to you in your browser, and lets you choose which to keep.
 
 - **You decide.** Nothing is marked for removal until you choose it.
+- **You can ask an AI for suggestions.** It's optional, and [works with the assistant you already use](#get-suggestions-from-an-ai-assistant).
 - **Nothing is deleted.** Photos you remove are moved to a separate folder, and you can put them back.
 - **It's private.** Everything runs on your own computer. Your photos are not uploaded anywhere.
 
@@ -56,11 +57,6 @@ A yellow note on a group tells you to look more closely:
 
 **Accept all suggestions on this page** skips these groups, and any group you have already started.
 
-**Want a second opinion?** Press **Save a summary for an AI assistant**. It saves a short text file and preview sheets of the
-groups you haven't finished in the `review` folder next to the app. Nothing is sent anywhere. You can then give
-those files to any AI tool that can read images. The summary tells it what to do. If the tool runs online, the files you
-give it leave your computer.
-
 ### 3. Remove
 
 Check your choices, then press **Move**. The photos go to a folder named `_PhotoCull_Removed` inside the folder you
@@ -68,6 +64,25 @@ chose.
 
 - **To undo:** press **Put back**. It returns every photo that was moved from this folder.
 - **To free up space:** delete `_PhotoCull_Removed` yourself when you are sure. That can't be undone in the app.
+
+## Get suggestions from an AI assistant
+
+Photo Cull judges sharpness. It can't tell which photo has the best moment, pose or expression. If you'd like help with
+that, you can ask any AI assistant that can look at pictures, such as ChatGPT, Claude or Gemini. This is optional.
+
+1. Open **2. Duplicates** and press **Save a summary for an AI assistant**. This saves a text file named `summary.md` and
+   one or more pictures named `sheet-01.jpg`, `sheet-02.jpg` and so on. The app shows you which folder they are in.
+2. Give all of those files to your AI assistant and ask: **"Which photos should I keep?"** The text file already explains
+   what to do.
+3. Go back to Photo Cull, find each group by its number, and choose **Keep** or **Remove** yourself.
+
+Good to know:
+
+- Photo Cull sends nothing itself. If your AI assistant is online, the files you give it leave your computer. They
+  include small copies of your photos, file names and the folder's location.
+- The summary covers only groups you haven't finished.
+- The pictures are small, so the assistant may miss closed eyes or slight blur. Open the photo to check before you
+  remove it.
 
 ## Look closely at a photo
 
