@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import tempfile
 import zipfile
+import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SITE = "https://raw.githubusercontent.com/ScaleDIN/photo-cull/main/app/version.json"
@@ -82,7 +83,7 @@ def install(base):
             names = unpack(archive, new)
             with open(os.path.join(new, "app", "version.json"), "rb") as f:
                 version = read_version(f.read())[0]
-        except (ValueError, KeyError, SyntaxError, zipfile.BadZipFile, zipfile.LargeZipFile, EOFError) as e:
+        except (ValueError, KeyError, SyntaxError, zipfile.BadZipFile, zipfile.LargeZipFile, zlib.error, EOFError) as e:
             raise OSError("the download was damaged. Nothing was changed. Try again later") from e
         if version <= current():
             raise OSError("the new version isn't ready to download yet. Try again in a few minutes")

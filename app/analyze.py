@@ -252,9 +252,9 @@ def hashes(gray):
     return p, np.packbits(s[:, 1:] > s[:, :-1]).tobytes()
 
 
-def analyze(path, raw=None):
+def analyze(path, raw=None, loaded=None):
     """Measure one photo. raw is its RAW file, used only if the photo is too dark to judge."""
-    img, dims, digest, taken = load(path)
+    img, dims, digest, taken = loaded or load(path)
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
     sharp, fine, unsure, under, shaken = focus(gray)
     srch, srcw = gray.shape

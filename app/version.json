@@ -1,4 +1,4 @@
 {
   "version": 2,
-  "notes": "Finds shaken photos, and can now update itself."
+  "notes": "Finds shaken photos, offers extra checks such as overexposed photos, and can now update itself."
 }

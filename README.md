@@ -7,7 +7,7 @@ duplicates, shows them to you in your browser, and lets you choose which to keep
 - **You can ask an AI for suggestions.** It's optional, and [works with the assistant you already use](#get-suggestions-from-an-ai-assistant).
 - **Nothing is deleted.** Photos you remove are moved to a separate folder, and you can put them back.
 - **It's private.** Everything runs on your own computer. Your photos are not uploaded anywhere.
-  When it starts, it only asks GitHub whether there is a newer version.
+  It only contacts GitHub: to ask for a newer version when it starts, and for extra checks if you look for them.
 
 ![The Out of focus tab, showing the four softest photos with Keep and Remove buttons](docs/out-of-focus.jpg)
 
@@ -65,6 +65,24 @@ chose.
 
 - **To undo:** press **Put back**. It returns every photo that was moved from this folder.
 - **To free up space:** delete `_PhotoCull_Removed` yourself when you are sure. That can't be undone in the app.
+
+## Add extra checks
+
+Photo Cull can look for other things too. These checks are optional, and you choose which ones to install.
+
+1. On the **Folder** tab, open **Extra checks** and press **See what's available**.
+2. Press **Install** next to the ones you want.
+3. Press **Check these photos**. If you checked this folder before, your choices are kept.
+
+Then open the **Extra checks** tab. The photos with the lowest scores come first, just like in **Out of focus**, and you
+choose **Keep** or **Remove**. To stop using a check, untick it or press **Uninstall**.
+
+| Check | What it finds |
+| --- | --- |
+| Overexposed | Photos with large pure white areas, such as a burnt-out sky |
+
+You can also [write your own](catalog/README.md). If someone gives you one, only use it if you trust them: it is a program
+that can do anything on your computer.
 
 ## Get suggestions from an AI assistant
 
@@ -160,6 +178,8 @@ the view changed a lot between shots. Check a photo yourself before you remove i
 | `app/analyze.py` | Measures sharpness and finds similar photos |
 | `app/page.html` | The page you see in the browser |
 | `app/update.py` | Looks for a newer version and installs it |
+| `app/plugins.py`, `app/plugin_host.py` | Installs and runs extra checks |
+| `catalog/` | The extra checks people can install, and [how to write one](catalog/README.md) |
 | `app/version.json` | The version number and a short note about what changed |
 
 Run `Start Photo Cull.cmd` once to install everything, then run the tests with

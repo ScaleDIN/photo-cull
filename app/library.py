@@ -10,6 +10,7 @@ import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
 import analyze as A
+from plugins import Failed, view_for_plugins
 
 REMOVED = "_PhotoCull_Removed"
 SKIP = {"@eadir", "#recycle", "#snapshot", "$recycle.bin", "system volume information", REMOVED.lower()}
@@ -23,7 +24,11 @@ CREATE TABLE IF NOT EXISTS shots(
   chash TEXT, taken REAL, thumb BLOB, error TEXT, decision TEXT, removed INT DEFAULT 0);
 CREATE TABLE IF NOT EXISTS moves(
   id INTEGER PRIMARY KEY, shot INT, src TEXT, dst TEXT, at REAL, state TEXT);
+CREATE TABLE IF NOT EXISTS checks(
+  shot INT, plugin TEXT, version TEXT, sig TEXT, score REAL, note TEXT, PRIMARY KEY(shot, plugin));
 """
+# A plugin's result counts only for the same version of the plugin and an unchanged photo
+CHECKED = "JOIN checks c ON c.shot=shots.id AND c.sig=shots.sig AND c.plugin=? AND c.version=?"
 FIELDS = "id,path,files,kind,size,sharp,fine,srcw,srch,w,h,phash,dhash,contrast,bright,chash,taken,decision,developed,shaken"
 RESULTS = ("sharp", "fine", "srcw", "srch", "w", "h", "phash", "dhash", "contrast", "bright", "unsure", "developed", "shaken", "chash", "taken", "thumb")
 
@@ -53,7 +58,8 @@ def bundle(folder, entries):
 
 
 class Library:
-    def __init__(self, root, data_dir):
+    def __init__(self, root, data_dir, plugins=None):
+        self.plugins = plugins
         self.root = os.path.abspath(root)
         os.makedirs(data_dir, exist_ok=True)
         self.key = hashlib.sha1(os.path.normcase(self.root).encode()).hexdigest()[:12]
@@ -124,14 +130,18 @@ class Library:
         if self.stop.is_set():
             self.status.update(phase="idle", message="Stopped before any photos were checked.")
             return
-        todo, raws = [], {}
+        todo, raws, sigs = [], {}, {}
+        runners = self.plugins.runners() if self.plugins else []
+        full = set()  # photos that need the app's own checks; the others only need a plugin
         with self.lock, self.db:
             old = {r["path"]: r for r in self.db.execute("SELECT id,path,sig,sharp,error FROM shots")}
+            have = {(r["shot"], r["plugin"], r["version"], r["sig"]) for r in self.db.execute("SELECT * FROM checks")}
             self.db.execute("UPDATE shots SET seen=0")
             for folder, kind, files in found:
                 path = os.path.join(folder, files[0][0])
                 raws[path] = next((os.path.join(folder, f[0]) for f in files if f[1] in A.RAW), None)
                 sig = f"{files[0][2]}:{files[0][3]:.0f}"
+                sigs[path] = sig
                 listing = json.dumps([[f[0], f[2], round(f[3])] for f in files])
                 size = sum(f[2] for f in files)
                 was = old.get(path)
@@ -139,6 +149,9 @@ class Library:
                     self.db.execute("UPDATE shots SET seen=1,removed=0,files=?,kind=?,size=? WHERE id=?",
                                     (listing, kind, size, was["id"]))
                     if was["sharp"] is None:
+                        full.add(path)
+                        todo.append(path)
+                    elif any((was["id"], r.plugin.key, r.plugin.version, sig) not in have for r in runners):
                         todo.append(path)
                 else:
                     self.db.execute(
@@ -146,6 +159,7 @@ class Library:
                         "ON CONFLICT(path) DO UPDATE SET files=excluded.files,kind=excluded.kind,sig=excluded.sig,"
                         "size=excluded.size,seen=1,removed=0,sharp=NULL,error=NULL,decision=NULL",
                         (path, listing, kind, sig, size))
+                    full.add(path)
                     todo.append(path)
         self.status.update(phase="analyzing", total=len(todo))
         start = time.time()
@@ -153,17 +167,32 @@ class Library:
 
         def work(path):
             try:
-                return path, A.analyze(path, raws[path]), None
+                loaded = A.load(path)
+                res = A.analyze(path, raws[path], loaded) if path in full else {}
             except Exception as e:
-                return path, None, f"{type(e).__name__}: {e}"
+                return path, None, f"{type(e).__name__}: {e}", []
+            extra = []
+            if any(not r.trouble for r in runners):
+                view = view_for_plugins(loaded[0])
+                info = dict(name=os.path.basename(path), width=loaded[1][0], height=loaded[1][1], taken=loaded[3])
+                for r in runners:
+                    try:
+                        extra.append((r.plugin.key, r.plugin.version, sigs[path], *r.check(view, info)))
+                    except Failed as e:  # tried again at the next check
+                        self.plugins.trouble[r.plugin.key] = str(e)
+            return path, res, None, extra
 
         def save():
             sets = ",".join(f"{c}=:{c}" for c in RESULTS)
             with self.lock, self.db:
-                for path, res, err in batch:
+                for path, res, err, extra in batch:
+                    self.db.executemany("INSERT OR REPLACE INTO checks SELECT id,?,?,?,?,? FROM shots WHERE path=?",
+                                        [(*e, path) for e in extra])
+                    if res == {}:
+                        continue
                     if res:
                         self.db.execute(f"UPDATE shots SET {sets},error=NULL WHERE path=:path", {**res, "path": path})
-                    else:
+                    elif path in full:
                         self.db.execute("UPDATE shots SET error=? WHERE path=?", (err, path))
             batch.clear()
 
@@ -187,6 +216,8 @@ class Library:
                 if len(batch) >= 50:
                     save()
         save()
+        for r in runners:
+            r.close()
         self.status["phase"] = "grouping"
         self.regroup()
         self.status.update(phase="idle", eta=None, message="Stopped."
@@ -201,10 +232,10 @@ class Library:
 
     # ---------- queries ----------
 
-    def _rows(self, where, args=()):
+    def _rows(self, where, args=(), join=""):
         with self.lock:
             return [dict(r) for r in self.db.execute(
-                f"SELECT {FIELDS} FROM shots WHERE seen=1 AND removed=0 AND sharp IS NOT NULL AND {where}", args)]
+                f"SELECT {FIELDS} FROM shots {join} WHERE seen=1 AND removed=0 AND sharp IS NOT NULL AND {where}", args)]
 
     def public(self, s):
         # v changes with the photo, so the browser never reuses a picture of something else
@@ -212,7 +243,31 @@ class Library:
                     folder=os.path.relpath(os.path.dirname(s["path"]), self.root),
                     files=[f[0] for f in json.loads(s["files"])], size=s["size"], w=s["w"], h=s["h"],
                     sharp=round(s["sharp"], 1), fine=round(s["fine"], 1), taken=s["taken"], decision=s["decision"], developed=bool(s["developed"]),
-                    shaken=bool(s["shaken"]))
+                    shaken=bool(s["shaken"]), notes=self.notes(s["id"]))
+
+    def notes(self, sid):
+        """What the plugins found wrong with a photo."""
+        out = []
+        for p in self.plugins.on() if self.plugins else ():
+            with self.lock:
+                r = self.db.execute(f"SELECT c.score,c.note FROM shots {CHECKED} WHERE shots.id=?", (p.key, p.version, sid)).fetchone()
+            if r and r["score"] is not None and r["score"] < p.limit:
+                out.append(f"{p.title}: {r['note'] or 'score ' + str(round(r['score']))}")
+        return out
+
+    def check_counts(self, p):
+        """How many photos a plugin has checked, could not judge, and has still to check."""
+        with self.lock:
+            photos = self.db.execute("SELECT COUNT(sharp) FROM shots WHERE seen=1 AND removed=0").fetchone()[0]
+            done, judged = self.db.execute(f"SELECT COUNT(*),COUNT(c.score) FROM shots {CHECKED} WHERE seen=1 AND removed=0 "
+                                           "AND sharp IS NOT NULL", (p.key, p.version)).fetchone()
+        return dict(checked=done, unsure=done - judged, left=photos - done)
+
+    def low(self, p, limit, offset, hide_decided):
+        """Photos a plugin gave a low score, worst first."""
+        extra = " AND decision IS NULL" if hide_decided else ""
+        return [self.public(s) for s in self._rows(f"c.score<?{extra} ORDER BY c.score,id LIMIT 60 OFFSET ?",
+                                                   (p.key, p.version, limit, offset), CHECKED)]
 
     def summary(self):
         with self.lock:
@@ -224,10 +279,11 @@ class Library:
         return {**{k: v or 0 for k, v in r.items()}, "groups": len(self.groups), "stamp": self.stamp,
                 "root": self.root, "key": self.key, "removed_dir": os.path.join(self.root, REMOVED), "status": self.status}
 
-    def histogram(self):
+    def histogram(self, p=None):
+        what, join, only, args = ("c.score", CHECKED, "c.score IS NOT NULL", (p.key, p.version)) if p else ("sharp", "", "unsure=0", ())
         with self.lock:
-            rows = self.db.execute("SELECT MIN(99,CAST(sharp AS INT)) b, COUNT(*) n FROM shots "
-                                   "WHERE seen=1 AND removed=0 AND sharp IS NOT NULL AND unsure=0 GROUP BY b").fetchall()
+            rows = self.db.execute(f"SELECT MIN(99,CAST({what} AS INT)) b, COUNT(*) n FROM shots {join} "
+                                   f"WHERE seen=1 AND removed=0 AND sharp IS NOT NULL AND {only} GROUP BY b", args).fetchall()
         out = [0] * 100
         for r in rows:
             out[r["b"]] = r["n"]

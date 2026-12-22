@@ -63,9 +63,11 @@ class Update(unittest.TestCase):
 
     def test_bad_downloads_change_nothing(self):
         good = package()
-        flipped = bytearray(good)
+        flipped, garbled = bytearray(good), bytearray(good)
         flipped[len(good) // 3] ^= 255
-        for label, data in (("cut off", good[:len(good) // 2]), ("damaged", bytes(flipped)), ("web page", b"<html>Sign in"),
+        start = good.index(b"app/analyze.py") + 2000  # inside the packed data
+        garbled[start:start + 50] = b"\xff" * 50
+        for label, data in (("cut off", good[:len(good) // 2]), ("damaged", bytes(flipped)), ("garbled", bytes(garbled)), ("web page", b"<html>Sign in"),
                             ("incomplete", package(leave_out=["app/library.py"])), ("same version", package(update.current())),
                             ("broken code", package(files={"app/more.py": "def ("})),
                             ("outside the folder", package(files={"app/../../evil.py": "x = 1"}))):

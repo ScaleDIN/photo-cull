@@ -17,6 +17,7 @@ import cv2
 import analyze as A
 import update
 from library import Library
+from plugins import Plugins
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BASE = os.path.dirname(HERE)  # saved choices and summaries go next to the start file
@@ -90,6 +91,7 @@ class App:
     def __init__(self, data):
         self.data, self.lib, self.worker = data, None, None
         self.lock, self.picking, self.updating = threading.Lock(), threading.Lock(), threading.Lock()
+        self.plugins = Plugins(os.path.join(BASE, "plugins"), data)
         self.version, self.newer, self.exit_code = update.current(), None, 0
 
     def busy(self):
@@ -111,7 +113,7 @@ class App:
             if not os.path.isabs(root) or not os.path.isdir(root):
                 return "That folder can't be opened. Check that the drive is connected, then choose the folder again."
             if not self.lib or self.lib.root != os.path.abspath(root):
-                self.lib = Library(root, self.data)
+                self.lib = Library(root, self.data, self.plugins)
             self.worker = threading.Thread(target=self.lib.scan, args=(exclude.split(","),), daemon=True)
             self.worker.start()
 
@@ -143,7 +145,9 @@ class Handler(BaseHTTPRequestHandler):
         except (ConnectionError, TimeoutError):
             pass
         except Exception as e:
-            self.send(dict(error=f"{type(e).__name__}: {e}"), code=500)
+            # Messages written for people are plain OSErrors; anything else also names the kind of error
+            plain = type(e) is OSError and e.errno is None
+            self.send(dict(error=str(e) if plain else f"{type(e).__name__}: {e}"), code=500)
 
     def do_GET(self):
         self.handle_safely(self.get)
@@ -160,14 +164,30 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(f.read(), "text/html; charset=utf-8")
         if p == "/api/summary":
             return self.send(lib.summary() if lib else dict(root=None))
+        if p == "/api/plugins":
+            plugins = self.server.app.plugins
+            on = {x.key for x in plugins.on()}
+            return self.send(dict(folder=plugins.folder, plugins=[
+                dict(key=x.key, title=x.title, about=x.about, version=x.version, limit=x.limit, on=x.key in on,
+                     ours=x.ours, problem=x.problem, trouble=plugins.trouble.get(x.key),
+                     **(lib.check_counts(x) if lib and x.key in on else {})) for x in plugins.all()]))
+        if p == "/api/catalog":
+            return self.send(self.server.app.plugins.available())
         if p == "/api/update":
             return self.send(self.server.app.look_for_update())
         if not lib:
             return self.send(dict(error="Scan a folder first."), code=409)
+        plugin = None
+        if "plugin" in q:
+            plugin = next((x for x in self.server.app.plugins.on() if x.key == q["plugin"]), None)
+            if not plugin:
+                return self.send(dict(error="This check isn't on."), code=409)
+        if p == "/api/low" and plugin:
+            return self.send(lib.low(plugin, float(q["limit"]), offset, hide))
         if p == "/api/blurry":
             return self.send(lib.blurry(float(q["limit"]), offset, hide, q.get("unsure") == "1"))
         if p == "/api/histogram":
-            return self.send(lib.histogram())
+            return self.send(lib.histogram(plugin))
         if p == "/api/duplicates":
             return self.send(lib.duplicates(offset, hide))
         if p == "/api/marked":
@@ -205,6 +225,16 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(dict(root=pick_folder(data.get("start", ""))))
             finally:
                 app.picking.release()
+        if self.path == "/api/plugins":
+            act = data["do"]
+            if act in ("on", "off"):
+                app.plugins.switch(data["key"], act == "on")
+                return self.send({})
+            with app.lock:
+                if app.busy():
+                    return self.send(dict(error="Wait until your photos are checked, or press Stop first."), code=409)
+                {"install": app.plugins.install, "remove": app.plugins.remove}[act](data["key"])
+            return self.send({})
         if self.path == "/api/update":
             return self.update(app)
         if not lib:

@@ -1,0 +1,8 @@
+{
+  "key": "overexposed",
+  "title": "Overexposed",
+  "about": "Finds photos with large areas that are pure white, such as a burnt-out sky. White walls, snow and lamps can look the same to it. If you have the RAW file, it may still hold the lost detail.",
+  "version": "1.0.0",
+  "api": 1,
+  "limit": 40
+}
