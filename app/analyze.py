@@ -162,8 +162,59 @@ def _tile_scores(gray, rows, cols):
 MAX_LIFT = 8  # about 6 stops, since pixel values are gamma-encoded
 
 
+SHAKE_WORK, SHAKE_TILE = 3200, 256
+
+
+@functools.lru_cache(1)
+def _shake_filters():
+    """A soft-edged window, and masks for coarse and fine detail in eight directions."""
+    n = SHAKE_TILE
+    window = np.outer(np.hanning(n), np.hanning(n)).astype(np.float32)
+    fy, fx = np.meshgrid(np.fft.fftfreq(n), np.fft.rfftfreq(n), indexing="ij")
+    freq, direction = np.hypot(fx, fy), (np.degrees(np.arctan2(fy, fx)) % 180 + 11.25) // 22.5 % 8
+
+    def masks(lo, hi):
+        m = np.stack([((freq >= lo) & (freq < hi) & (direction == k)).ravel() for k in range(8)]).astype(np.float32)
+        return m / m.sum(1, keepdims=True)
+    return window, masks(.02, .06), masks(.10, .22)
+
+
+def shake_limit(gray_full):
+    """Highest score a photo deserves given its shake or movement blur, 0-100 (100 = no sign of it).
+
+    Edges that run along a shake stay sharp, so the edge score can miss it. Here each area with structure
+    in all directions is asked how much fine detail it has in its weakest direction. A photo is shaken if
+    even its best areas lack fine detail, more so if the missing direction is the same across the frame.
+    Lines on a plain background (a rope, a stem) look like shake, so without enough real texture there is
+    no verdict. Tuned on photos of birds, landscapes, streets and balloons, checked by eye near the limit.
+    """
+    n, (window, coarse, fine) = SHAKE_TILE, _shake_filters()
+    g = fit(gray_full, SHAKE_WORK).astype(np.float32)
+    h, w = g.shape
+    ratios, textured = [], []
+    for y in range(0, h - n + 1, n * 3 // 4):
+        row = np.stack([g[y:y + n, x:x + n] for x in range(0, w - n + 1, n * 3 // 4)]) if w >= n else []
+        row = [t - t.mean() for t in row if t.std() >= 8]
+        if not row:
+            continue
+        power = np.abs(np.fft.rfft2(np.stack(row) * window)).reshape(len(row), -1) ** 2 / (window ** 2).sum()
+        lo, hi = power @ coarse.T, power @ fine.T
+        ok = (lo >= 150).all(1)
+        ratios.append(np.log10((hi[ok] + 1e-3) / lo[ok]))
+        textured.append((lo[ok].min(1) >= .06 * lo[ok].max(1)))
+    r = np.concatenate(ratios) if ratios else np.empty((0, 8))
+    even = np.concatenate(textured) if ratios else np.empty(0, bool)
+    if even.sum() >= 12:
+        r = r[even]
+    elif len(r) < 40:
+        return 100.0
+    best = np.sort(r.min(1))[-5:].mean()
+    shared = np.ptp(np.median(r - r.mean(1, keepdims=True), 0))
+    return float(np.clip(40 + (3.05 - (shared - best)) * 60, 0, 100))
+
+
 def focus(gray_full):
-    """(score at WORK size, score of the best areas at full resolution, unsure, underexposed).
+    """(score at WORK size, score of the best areas at full resolution, unsure, underexposed, shaken).
 
     Only the sharpest few tiles count, so a sharp subject on a soft background passes.
     Unsure means too dark, or too little detail (fog, plain sky), for the score to be trusted.
@@ -177,7 +228,7 @@ def focus(gray_full):
     tiles = _tile_scores(fit(gray_full, WORK), rows, cols)
     best = [t for t in np.argsort(-tiles)[:5] if tiles[t] >= 0]
     if not best:
-        return 0.0, 0.0, True, lift > 1
+        return 0.0, 0.0, True, lift > 1, False
     score = float(np.mean(tiles[best]))
     h, w = gray_full.shape
     fine = []
@@ -185,7 +236,9 @@ def focus(gray_full):
         r, c = divmod(int(t), cols)
         crop = gray_full[r * h // rows:(r + 1) * h // rows, c * w // cols:(c + 1) * w // cols]
         fine.append(max(0.0, _tile_scores(crop, 1, 1)[0]))
-    return min(100.0, score), min(100.0, float(np.mean(fine))), lift > MAX_LIFT or len(best) < 5, lift > 1
+    score, fine = min(100.0, score), min(100.0, float(np.mean(fine)))
+    limit = shake_limit(gray_full)
+    return min(score, limit), min(fine, limit), lift > MAX_LIFT or len(best) < 5, lift > 1, limit < min(score, 40)
 
 
 # ---------- similarity ----------
@@ -203,7 +256,7 @@ def analyze(path, raw=None):
     """Measure one photo. raw is its RAW file, used only if the photo is too dark to judge."""
     img, dims, digest, taken = load(path)
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-    sharp, fine, unsure, under = focus(gray)
+    sharp, fine, unsure, under, shaken = focus(gray)
     srch, srcw = gray.shape
     developed = False
     if unsure and under and raw:
@@ -215,11 +268,11 @@ def analyze(path, raw=None):
             lit = cv2.cvtColor(lit, cv2.COLOR_BGR2GRAY)
             again = focus(lit)
             if not again[2] and not noisy(lit):
-                (sharp, fine, unsure, _), (srch, srcw), developed = again, lit.shape, True
+                (sharp, fine, unsure, _, shaken), (srch, srcw), developed = again, lit.shape, True
     p, d = hashes(fit(gray, WORK))
     ok, thumb = cv2.imencode(".jpg", fit(img, 360), [cv2.IMWRITE_JPEG_QUALITY, 75])
     return dict(sharp=sharp, fine=fine, srcw=srcw, srch=srch, w=dims[0], h=dims[1],
-                phash=p, dhash=d, contrast=float(gray.std()), bright=float(gray.mean()), unsure=int(unsure), developed=int(developed), chash=digest,
+                phash=p, dhash=d, contrast=float(gray.std()), bright=float(gray.mean()), unsure=int(unsure), developed=int(developed), shaken=int(shaken), chash=digest,
                 taken=taken, thumb=thumb.tobytes())
 
 

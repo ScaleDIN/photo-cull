@@ -168,6 +168,37 @@ class Workflow(unittest.TestCase):
         finally:
             lib.db.close()
 
+    def test_saved_results_from_before_shake_detection(self):
+        self.lib.decide({self.all["soft.jpg"]["id"]: "remove"})
+        with self.lib.db as db:
+            again = db.execute("SELECT COUNT(*) FROM shots WHERE sharp>=40 AND unsure=0 OR sharp IS NULL").fetchone()[0]
+            db.execute("ALTER TABLE shots DROP COLUMN shaken")
+        lib = Library(self.root, os.path.join(self.tmp, "data"))
+        try:
+            lib.scan(["Astro*"])
+            self.assertEqual(lib.status["total"], again)
+            self.assertEqual({s["name"]: s["sharp"] for s in lib.blurry(101, 0, False)},
+                             {n: s["sharp"] for n, s in self.all.items()})
+            self.assertEqual(lib.summary()["marked"], 1)
+        finally:
+            lib.db.close()
+
+    def test_shaken_photo(self):
+        rng = np.random.default_rng(5)
+        img = cv2.resize(scene(40), (3600, 2400)).astype(np.float32)
+        img = np.clip(img + rng.normal(0, 30, (2400, 3600, 1)), 0, 255)  # texture, as on a stone wall
+        for angle in (0, 30, 90, 135):
+            with self.subTest(angle):
+                k = np.zeros((25, 25), np.float32)
+                d = np.array([np.cos(np.radians(angle)), np.sin(np.radians(angle))]) * 10
+                cv2.line(k, tuple(int(v) for v in (12 - d).round()), tuple(int(v) for v in (12 + d).round()), 1)
+                shaken = cv2.filter2D(img, -1, k / k.sum()).astype(np.uint8)
+                score, _, _, _, flag = analyze.focus(cv2.cvtColor(shaken, cv2.COLOR_BGR2GRAY))
+                self.assertLess(score, 40)
+        score, _, _, _, flag = analyze.focus(cv2.cvtColor(img.astype(np.uint8), cv2.COLOR_BGR2GRAY))
+        self.assertGreater(score, 55)
+        self.assertFalse(flag)
+
     def test_possible_edits_are_flagged(self):
         flags = {g["items"][0]["folder"]: g["versions"] for g in self.lib.duplicates(0, True)["groups"]}
         self.assertEqual(flags, {"bracket": False, "burst": False, "flight": False, "copies": True})

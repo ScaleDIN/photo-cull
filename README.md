@@ -103,6 +103,7 @@ photo.
 
 **What does the sharpness number mean?**
 It goes from 0 to 100, and higher is sharper. Most sharp photos score above 55, and clearly blurred ones score below 40.
+A photo that looks shaken gets a lower score and a yellow note.
 Only the sharpest parts of a photo count, so a sharp person in front of a blurred background scores well.
 
 **Which files does it check?**
@@ -143,7 +144,7 @@ Download it again and unzip it to a new folder. To keep your choices, close the 
 old folder to the new one.
 
 **What can it miss?**
-Photos blurred by camera shake are harder to detect than photos that are out of focus. Burst photos may not be grouped if
+Slight camera shake, and one blurred person in an otherwise sharp photo, are easy to miss. Burst photos may not be grouped if
 the view changed a lot between shots. Check a photo yourself before you remove it.
 
 ## For developers

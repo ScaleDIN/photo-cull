@@ -19,13 +19,13 @@ WORKERS = 8
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS shots(
   id INTEGER PRIMARY KEY, path TEXT UNIQUE, files TEXT, kind TEXT, sig TEXT, size INT, seen INT,
-  sharp REAL, fine REAL, srcw INT, srch INT, w INT, h INT, phash BLOB, dhash BLOB, contrast REAL, bright REAL, unsure INT, developed INT,
+  sharp REAL, fine REAL, srcw INT, srch INT, w INT, h INT, phash BLOB, dhash BLOB, contrast REAL, bright REAL, unsure INT, developed INT, shaken INT,
   chash TEXT, taken REAL, thumb BLOB, error TEXT, decision TEXT, removed INT DEFAULT 0);
 CREATE TABLE IF NOT EXISTS moves(
   id INTEGER PRIMARY KEY, shot INT, src TEXT, dst TEXT, at REAL, state TEXT);
 """
-FIELDS = "id,path,files,kind,size,sharp,fine,srcw,srch,w,h,phash,dhash,contrast,bright,chash,taken,decision,developed"
-RESULTS = ("sharp", "fine", "srcw", "srch", "w", "h", "phash", "dhash", "contrast", "bright", "unsure", "developed", "chash", "taken", "thumb")
+FIELDS = "id,path,files,kind,size,sharp,fine,srcw,srch,w,h,phash,dhash,contrast,bright,chash,taken,decision,developed,shaken"
+RESULTS = ("sharp", "fine", "srcw", "srch", "w", "h", "phash", "dhash", "contrast", "bright", "unsure", "developed", "shaken", "chash", "taken", "thumb")
 
 
 def bundle(folder, entries):
@@ -60,10 +60,14 @@ class Library:
         self.db = sqlite3.connect(os.path.join(data_dir, self.key + ".sqlite"), check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.db.executescript("PRAGMA journal_mode=WAL;" + SCHEMA)
-        if "developed" not in [r["name"] for r in self.db.execute("PRAGMA table_info(shots)")]:
-            with self.db:  # saved by an older version: check the unsure ones again, keep all choices
+        columns = [r["name"] for r in self.db.execute("PRAGMA table_info(shots)")]
+        with self.db:  # saved by an older version: check again what it could have missed, keep all choices
+            if "developed" not in columns:
                 self.db.execute("ALTER TABLE shots ADD COLUMN developed INT")
                 self.db.execute("UPDATE shots SET sharp=NULL WHERE unsure=1")
+            if "shaken" not in columns:
+                self.db.execute("ALTER TABLE shots ADD COLUMN shaken INT")
+                self.db.execute("UPDATE shots SET sharp=NULL WHERE sharp>=40 AND unsure=0")
         self.lock = threading.RLock()
         self.stop = threading.Event()
         self.status = dict(phase="idle", found=0, total=0, done=0, errors=0, unreadable=[], message="", eta=None)
@@ -207,7 +211,8 @@ class Library:
         return dict(id=s["id"], v=s["chash"], name=os.path.basename(s["path"]),
                     folder=os.path.relpath(os.path.dirname(s["path"]), self.root),
                     files=[f[0] for f in json.loads(s["files"])], size=s["size"], w=s["w"], h=s["h"],
-                    sharp=round(s["sharp"], 1), fine=round(s["fine"], 1), taken=s["taken"], decision=s["decision"], developed=bool(s["developed"]))
+                    sharp=round(s["sharp"], 1), fine=round(s["fine"], 1), taken=s["taken"], decision=s["decision"], developed=bool(s["developed"]),
+                    shaken=bool(s["shaken"]))
 
     def summary(self):
         with self.lock:

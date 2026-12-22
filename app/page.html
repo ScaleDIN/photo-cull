@@ -151,6 +151,7 @@ function card(s,opt={}){
       el('div',{className:'dim',textContent:`${s.w}×${s.h}, ${bytes(s.size)}`}),
       s.taken!=null?el('div',{className:'dim',textContent:when(s.taken)}):null,
       s.developed?el('div',{className:'best',textContent:'Very dark: brightened from the RAW to check it'}):null,
+      s.shaken?el('div',{className:'best',textContent:'Looks shaken or blurred'}):null,
       el('div',{textContent:'Sharpness '+s.sharp+(opt.fine?', fine detail '+s.fine:'')}),
       el('div',{className:'choice'},btn('keep','Keep'),btn('remove','Remove'))));
   cards.set(s.id,c); mark(s); return c;
