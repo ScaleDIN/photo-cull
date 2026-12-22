@@ -15,8 +15,10 @@ STEP = 12           # brightness jump along the photo's edge that could be a pla
 BEST = ["google/gemma-4-12b-qat", "qwen/qwen3.5-9b", "qwen3.5-9b", "qwen/qwen3.5-4b", "qwen3.5-4b"]
 QUESTION = ("Is any aircraft in this photo cut off by the edge of the photo, so that part of it is missing? "
             "Smoke trails and flares that reach the edge do not count. Answer only yes or no.")
-CLOSER = ("Is part of an aircraft (such as a wing, nose, tail or body) cut off by the {} edge of this picture? "
-          "Smoke does not count. Answer only yes or no.")
+# With yes or no here, flares, wingtip trails and clouds were often called planes
+CLOSER = ("What touches the {} edge of this picture? Choose one: aircraft, smoke, flare, cloud, plant, other, nothing. "
+          "Answer with one word.")
+PLANES = ("aircraft", "airplane", "plane", "jet", "helicopter")  # some models don't keep to the list
 
 
 def call(path, body=None, seconds=25):
@@ -42,7 +44,8 @@ def choose():
     return (loaded or known)[0]
 
 
-def ask(pixels, question, seconds=9):
+def ask(pixels, question, allowed="yes|no", seconds=9):
+    """The first word of the model's answer."""
     s = min(1, SEEN / max(pixels.shape[:2]))
     small = cv2.resize(pixels, None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
     jpeg = cv2.imencode(".jpg", cv2.cvtColor(small, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, 90])[1]
@@ -52,8 +55,7 @@ def ask(pixels, question, seconds=9):
             model=MODEL, temperature=0, max_tokens=60, reasoning_effort="none",
             messages=[dict(role="user", content=[dict(type="image_url", image_url=dict(url=picture)),
                                                  dict(type="text", text=question)])]), seconds)
-        answer = re.match(r"\W*(yes|no)\b", reply["choices"][0]["message"]["content"].lower())
-        return answer[1] == "yes"
+        return re.match(rf"\W*({allowed})\b", reply["choices"][0]["message"]["content"].lower())[1]
     except urllib.error.HTTPError as e:
         raise RuntimeError("LM Studio couldn't use the model: " + e.read(300).decode(errors="replace")) from e
     except TimeoutError as e:
@@ -86,7 +88,7 @@ def close_up(pixels, side, place):
 
 
 MODEL = choose()
-ask(np.zeros((64, 64, 3), np.uint8), QUESTION, 50)    # makes LM Studio load the model now, which can take a while
+ask(np.zeros((64, 64, 3), np.uint8), QUESTION, seconds=50)    # makes LM Studio load the model now, which can take a while
 
 
 def check(photo):
@@ -94,6 +96,7 @@ def check(photo):
     if not places:
         return 100, "Nothing reaches the edge"  # so there is no need to ask the model
     # In the whole photo the model can miss a clipped wing, and in a close-up it can miss what the object is
-    if ask(photo.pixels, QUESTION) or any(ask(close_up(photo.pixels, *p), CLOSER.format(p[0])) for p in places[:2]):
+    if ask(photo.pixels, QUESTION) == "yes" or any(
+            ask(close_up(photo.pixels, *p), CLOSER.format(p[0]), "[a-z]+") in PLANES for p in places[:2]):
         return 10, "A plane looks cut off"
     return 90, "No plane looks cut off"

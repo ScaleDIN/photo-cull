@@ -122,7 +122,7 @@ class Extra(unittest.TestCase):
         self.assertIsNone(score(np.random.default_rng(1).integers(0, 255, (100, 150), np.uint8).repeat(16, 0).repeat(16, 1)))
 
     def test_cut_off(self):
-        asked, models = [], []
+        asked, models, answers = [], [], []
 
         class LMStudio(http.server.BaseHTTPRequestHandler):
             def log_message(self, *a):
@@ -141,7 +141,7 @@ class Extra(unittest.TestCase):
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 asked.append(body["model"])
-                self.reply(dict(choices=[dict(message=dict(content="Yes."))]))
+                self.reply(dict(choices=[dict(message=dict(content=answers.pop(0) if answers else "Yes."))]))
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), LMStudio)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
@@ -170,6 +170,11 @@ class Extra(unittest.TestCase):
         models.append(dict(id="eyes", type="vlm", state="loaded"))
         self.assertEqual(run(), [100, 10])
         self.assertEqual(asked, ["eyes"] * 2)  # once to load the model, once for the photo with something at its edge
+        for close_up, score in (("Aircraft.", 10), ("Airplane", 10), ("Flares", 90)):  # the whole photo looks fine, so it looks closer
+            answers[:] = ["No", "No", close_up, close_up]
+            self.assertEqual(run(), [100, score])
+        answers[:] = ["No", "Not sure"]
+        self.assertIn("no usable answer", run()[1])
         server.shutdown()
         server.server_close()
         self.assertIn("LM Studio isn't answering", run()[0])
