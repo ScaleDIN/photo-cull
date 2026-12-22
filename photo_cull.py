@@ -116,6 +116,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(dict(error=err) if err else {}, code=400 if err else 200)
         if not lib:
             return self.send(dict(error="Scan a folder first."), code=409)
+        if self.path != "/api/stop" and self.headers.get("X-Library") != lib.key:
+            # Photo numbers repeat between folders, so a page left open on another folder must not act on this one
+            return self.send(dict(error="A different folder is open now. Reload the page."), code=409)
         if self.path == "/api/stop":
             lib.stop.set()
             return self.send({})

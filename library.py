@@ -55,8 +55,8 @@ class Library:
     def __init__(self, root, data_dir):
         self.root = os.path.abspath(root)
         os.makedirs(data_dir, exist_ok=True)
-        name = hashlib.sha1(os.path.normcase(self.root).encode()).hexdigest()[:12]
-        self.db = sqlite3.connect(os.path.join(data_dir, name + ".sqlite"), check_same_thread=False)
+        self.key = hashlib.sha1(os.path.normcase(self.root).encode()).hexdigest()[:12]
+        self.db = sqlite3.connect(os.path.join(data_dir, self.key + ".sqlite"), check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.db.executescript("PRAGMA journal_mode=WAL;" + SCHEMA)
         self.lock = threading.RLock()
@@ -196,7 +196,8 @@ class Library:
                 f"SELECT {FIELDS} FROM shots WHERE seen=1 AND removed=0 AND sharp IS NOT NULL AND {where}", args)]
 
     def public(self, s):
-        return dict(id=s["id"], name=os.path.basename(s["path"]),
+        # v changes with the photo, so the browser never reuses a picture of something else
+        return dict(id=s["id"], v=s["chash"], name=os.path.basename(s["path"]),
                     folder=os.path.relpath(os.path.dirname(s["path"]), self.root),
                     files=[f[0] for f in json.loads(s["files"])], size=s["size"], w=s["w"], h=s["h"],
                     sharp=round(s["sharp"], 1), fine=round(s["fine"], 1), taken=s["taken"], decision=s["decision"])
@@ -209,7 +210,7 @@ class Library:
                 "FROM shots WHERE seen=1 AND removed=0").fetchone())
             r["moved"] = self.db.execute("SELECT COUNT(DISTINCT shot) FROM moves WHERE state='moved'").fetchone()[0]
         return {**{k: v or 0 for k, v in r.items()}, "groups": len(self.groups), "stamp": self.stamp,
-                "root": self.root, "removed_dir": os.path.join(self.root, REMOVED), "status": self.status}
+                "root": self.root, "key": self.key, "removed_dir": os.path.join(self.root, REMOVED), "status": self.status}
 
     def histogram(self):
         with self.lock:

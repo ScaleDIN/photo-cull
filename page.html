@@ -86,7 +86,7 @@ ul{padding-left:18px}
 </div>
 <script>
 const $=s=>document.querySelector(s), main=$('#main');
-let tab='setup', sum={}, limit=+(localStorage.limit||40), hide=true, unsure=false, offset=0, seq=0, shown=[], timer;
+let tab='setup', sum={}, limit=+(localStorage.limit||40), hide=true, unsure=false, offset=0, seq=0, shown=[], timer, key;
 const known=new Map(), cards=new Map();
 
 function el(tag,props={},...kids){
@@ -97,7 +97,8 @@ function el(tag,props={},...kids){
   e.append(...kids.filter(k=>k!=null)); return e;
 }
 async function get(u){const r=await fetch(u), j=await r.json(); if(!r.ok) throw Error(j.error); return j}
-async function post(u,b){const r=await fetch(u,{method:'POST',headers:{'X-Photo-Cull':'1'},body:JSON.stringify(b||{})}), j=await r.json(); if(!r.ok) throw Error(j.error); return j}
+async function post(u,b){const r=await fetch(u,{method:'POST',headers:{'X-Photo-Cull':'1','X-Library':key||''},body:JSON.stringify(b||{})}), j=await r.json(); if(!r.ok) throw Error(j.error); return j}
+const pic=(size,s)=>`/${size}?id=${s.id}&v=${s.v}`;
 const num=n=>n.toLocaleString();
 const bytes=b=>b>=1e9?(b/1e9).toFixed(1)+' GB':b>=1e6?(b/1e6).toFixed(1)+' MB':Math.round(b/1e3)+' KB';
 const plural=(n,w)=>num(n)+' '+w+(n===1?'':'s');
@@ -113,6 +114,7 @@ async function refresh(){
     if(!sum.root) $('#state').textContent='No folder scanned yet';
     else if(st.phase==='idle') $('#state').textContent=plural(sum.photos,'photo')+' checked, '+num(sum.marked)+' marked ('+bytes(sum.bytes)+')';
     else $('#state').textContent=st.phase==='listing'?'Listing files: '+num(st.found):st.phase==='grouping'?'Finding duplicates…':'Checking '+num(st.done)+' of '+num(st.total)+' '+span(st.eta);
+    if(key!==sum.key&&key!==undefined&&tab!=='setup'){close(); open(tab)}
     if(tab==='setup') paintProgress();
     if(ph&&ph!=='idle'&&st?.phase==='idle'&&before!==sum.stamp&&tab!=='setup') open(tab);
   }catch(e){$('#state').textContent='Photo Cull has stopped. Start it again to continue.'}
@@ -137,7 +139,7 @@ function card(s,opt={}){
   const extra=s.files.slice(1).map(f=>f.split('.').pop().toUpperCase()).join(', ');
   const btn=(d,label)=>el('button',{textContent:label,data:{d},onclick:()=>decide({[s.id]:s.decision===d?null:d})});
   const c=el('article',{},
-    el('button',{className:'pic',ariaLabel:'Open '+s.name,onclick:()=>view(s.id,opt.scope)},el('img',{src:'/thumb?id='+s.id,loading:'lazy',alt:''})),
+    el('button',{className:'pic',ariaLabel:'Open '+s.name,onclick:()=>view(s.id,opt.scope)},el('img',{src:pic('thumb',s),loading:'lazy',alt:''})),
     el('div',{className:'info'},
       opt.best?el('div',{className:'best',textContent:opt.best}):null,
       el('div',{className:'name',textContent:s.name+(extra?' + '+extra:'')}),
@@ -151,7 +153,7 @@ function card(s,opt={}){
 
 function open(t){
   if(t!==tab) unsure=false;
-  tab=t; offset=0; shown=[]; cards.clear(); known.clear(); main.replaceChildren(); seq++;
+  key=sum.key; tab=t; offset=0; shown=[]; cards.clear(); known.clear(); main.replaceChildren(); seq++;
   document.querySelectorAll('#tabs button').forEach(b=>b.setAttribute('aria-current',b.dataset.tab===t));
   if(t!=='setup'&&!sum.root){main.append(el('p',{className:'note',textContent:'Choose a folder and scan it first.'}));return}
   ({setup,blurry,dups,marked})[t]().catch(e=>main.append(el('p',{textContent:e.message})));
@@ -290,11 +292,11 @@ function load(){
   const s=known.get(list[at]); $('#view').className=s.decision||'';
   $('#cap').textContent=`${at+1} of ${list.length}: ${s.name}, sharpness ${s.sharp}, ${s.w}×${s.h}, ${s.folder}`;
   $('#prev').disabled=at===0; $('#next').disabled=at===list.length-1;
-  $('#wait').textContent='Loading full size…'; $('#wait').hidden=false; big.src='/thumb?id='+s.id;
-  const full=new Image(); full.src='/full?id='+s.id;
+  $('#wait').textContent='Loading full size…'; $('#wait').hidden=false; big.src=pic('thumb',s);
+  const full=new Image(); full.src=pic('full',s);
   full.onload=()=>{if(known.get(list[at])===s&&!$('#view').hidden){big.src=full.src;$('#wait').hidden=true}};
   full.onerror=()=>{if(list[at]===s.id) $('#wait').textContent='The full-size photo could not be opened.'};
-  if(at+1<list.length) new Image().src='/full?id='+list[at+1];
+  if(at+1<list.length) new Image().src=pic('full',known.get(list[at+1]));
 }
 function place(){
   const w=big.naturalWidth,h=big.naturalHeight,W=stage.clientWidth,H=stage.clientHeight; if(!w) return;

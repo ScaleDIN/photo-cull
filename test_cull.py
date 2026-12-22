@@ -1,14 +1,19 @@
 """End-to-end tests on generated photos: python -m unittest"""
+import http.client
+import json
 import os
 import shutil
 import tempfile
+import threading
 import unittest
+from http.server import ThreadingHTTPServer
 
 import cv2
 import numpy as np
 from PIL import Image
 
 from library import REMOVED, Library
+from photo_cull import App, Handler
 
 
 def scene(seed, w=2400, h=1600):
@@ -172,6 +177,25 @@ class Workflow(unittest.TestCase):
         self.assertEqual(len(self.lib.restore()["problems"]), 1)
         with open(src) as f:
             self.assertEqual(f.read(), "new file")
+
+    def test_page_left_on_another_folder_cannot_change_this_one(self):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        server.app = App(self.tmp)
+        server.app.lib = self.lib
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            for key, code in (("other", 409), ("", 409), (self.lib.key, 200)):
+                c = http.client.HTTPConnection("127.0.0.1", server.server_address[1])
+                c.request("POST", "/api/decide", json.dumps({self.all["soft.jpg"]["id"]: "remove"}),
+                          {"X-Photo-Cull": "1", "X-Library": key})
+                r = c.getresponse()
+                r.read()
+                self.assertEqual(r.status, code)
+                c.close()
+                self.assertEqual(self.lib.summary()["marked"], int(code == 200))
+        finally:
+            server.shutdown()
+            server.server_close()
 
     def test_failed_move_keeps_pair_together(self):
         before = tree(self.root)
