@@ -70,12 +70,12 @@ chose.
 
 Photo Cull can look for other things too. These checks are optional, and you choose which ones to install.
 
-1. On the **Folder** tab, open **Extra checks** and press **See what's available**.
+1. Open the **Extra checks** tab.
 2. Press **Install** next to the ones you want.
-3. Press **Check these photos**. If you checked this folder before, your choices are kept.
+3. Press **Check my photos for this now**, or choose a folder first if you haven't yet. Your choices are kept.
 
-Then open the **Extra checks** tab. The photos with the lowest scores come first, just like in **Out of focus**, and you
-choose **Keep** or **Remove**. To stop using a check, untick it or press **Uninstall**.
+When it's done, open **Extra checks** again. The photos with the lowest scores come first, just like in **Out of focus**,
+and you choose **Keep** or **Remove**. To turn a check off or uninstall it, press **Add or remove checks**.
 
 | Check | What it finds |
 | --- | --- |

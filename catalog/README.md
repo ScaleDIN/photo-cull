@@ -1,6 +1,6 @@
 # Extra checks for Photo Cull
 
-Each folder here is a plugin: one extra check that people can install from the **Folder** tab, under **Extra checks**.
+Each folder here is a plugin: one extra check that people can install on the **Extra checks** tab.
 A plugin looks at one photo at a time and gives it a score and a short note. Photo Cull does the rest: the list, the
 slider, the notes on photos, and **Keep** and **Remove**. It never gives a plugin a way to mark or move photos.
 
@@ -40,7 +40,7 @@ def check(photo):
 
 You can use NumPy, OpenCV (`cv2`) and Pillow, and any other files you put in the folder.
 
-Reload the page, tick your check under **Extra checks**, and press **Check these photos**.
+Reload the page, tick your check on the **Folder** tab, and press **Check these photos**.
 
 **If something goes wrong,** look in `data\plugin-<key>.log`. Anything you `print` goes there too. The plugin runs in a
 program of its own, so a mistake can't stop Photo Cull. If it fails on three photos in a row, or takes more than 30

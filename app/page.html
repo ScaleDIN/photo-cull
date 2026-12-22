@@ -32,9 +32,13 @@ main{padding:20px;max-width:1700px;margin:auto}
 .check{display:grid;gap:4px;padding:10px 0;border-top:1px solid var(--line)}
 .check p{margin:0}
 .check .bar{margin:0}
-.setup .check label{display:flex;gap:8px;margin:0;font-weight:600}
-.extras>*{margin-top:10px}
-.extras>:empty{margin:0}
+.check label{display:flex;gap:8px;margin:0;font-weight:600}
+.extras{max-width:640px;display:grid;gap:14px}
+.extras h2{margin:0;font-size:20px}
+.extras>:empty{display:none}
+.also{border:1px solid var(--line);border-radius:8px;padding:12px 14px;margin:0;display:grid;gap:10px;justify-items:start}
+.also legend{padding:0 6px;font-weight:600}
+.setup .also label{display:flex;gap:8px}
 .setup{max-width:640px;display:grid;gap:16px}
 .setup label{display:grid;gap:5px}
 .setup h2{margin:0;font-size:20px}
@@ -83,7 +87,7 @@ ul{padding-left:18px}
     <button data-tab="setup">Folder</button>
     <button data-tab="blurry">1. Out of focus</button>
     <button data-tab="dups">2. Duplicates</button>
-    <button data-tab="extra" hidden>Extra checks</button>
+    <button data-tab="extra">Extra checks</button>
     <button data-tab="marked">3. Remove</button>
   </nav>
   <span id="state" role="status"></span>
@@ -172,7 +176,7 @@ function open(t){
   if(t!==tab) unsure=false;
   key=sum.key; tab=t; offset=0; shown=[]; cards.clear(); known.clear(); main.replaceChildren(); seq++;
   document.querySelectorAll('#tabs button').forEach(b=>b.setAttribute('aria-current',b.dataset.tab===t));
-  if(t!=='setup'&&!sum.root){main.append(el('p',{className:'note',textContent:'Choose a folder first, on the Folder tab.'}));return}
+  if(t!=='setup'&&t!=='extra'&&!sum.root){main.append(el('p',{className:'note',textContent:'Choose a folder first, on the Folder tab.'}));return}
   ({setup,blurry:()=>blurry(),extra,dups,marked})[t]().catch(e=>main.append(el('p',{textContent:e.message})));
 }
 function hideBox(label){
@@ -195,6 +199,15 @@ async function setup(){
     choose.disabled=false}});
   const ex=el('input',{type:'text',id:'ex',value:localStorage.exclude??'Astro*'});
   const go=el('button',{className:'primary',id:'go',textContent:'Check these photos',type:'submit'});
+  const also=el('fieldset',{className:'also'});
+  const paint=async()=>{
+    const list=(await get('/api/plugins')).plugins.filter(p=>!p.problem);
+    also.replaceChildren(el('legend',{textContent:'Extra checks'}),
+      ...(list.length?list.map(p=>{const b=el('input',{type:'checkbox',checked:p.on,onchange:()=>tell(p.key,b.checked?'on':'off').catch(e=>{b.checked=!b.checked;alert(e.message)})}); return el('label',{},b,p.title)})
+        :[el('p',{className:'note',textContent:'Photo Cull always looks for blurry photos and duplicates. It can look for other things too, such as overexposed photos.'})]),
+      el('button',{type:'button',textContent:list.length?'Add or remove checks…':'See extra checks…',onclick:()=>{picked=MANAGE;open('extra')}}));
+  };
+  paint().catch(()=>also.remove());
   const f=el('form',{className:'setup'},el('h2',{textContent:'Which photos do you want to sort?'}),
     el('div',{},choose),
     el('label',{},'Folder',root),
@@ -202,54 +215,66 @@ async function setup(){
     el('details',{},el('summary',{textContent:'Skip some folders'}),
       el('label',{},'Names of folders to skip, with commas between them',ex),
       el('p',{className:'note',textContent:'"Astro*" skips every folder whose name starts with Astro. Star photos often look blurred and alike to the app, so it can\'t judge them well. Clear the box to check everything.'})),
-    extras(),
+    also,
     el('div',{},go),el('div',{id:'prog'}));
   f.onsubmit=async e=>{e.preventDefault(); localStorage.root=root.value; localStorage.exclude=ex.value;
-    try{await post('/api/scan',{root:root.value,exclude:ex.value}); refresh()}catch(err){alert(err.message)}};
+    await check(root.value)};
   main.append(f); paintProgress();
 }
 const tell=async(key,d)=>post('/api/plugins',{key,do:d});
-async function loadPlugins(){
-  const r=await get('/api/plugins'); $('[data-tab=extra]').hidden=!r.plugins.some(p=>p.on); return r;
+const MANAGE='+';
+async function check(root){
+  try{await post('/api/scan',{root,exclude:localStorage.exclude??'Astro*'}); await refresh(); return true}catch(e){alert(e.message)}
 }
-function extras(){
-  const mine=el('div'), more=el('div'), say=el('p',{className:'note',role:'status'});
-  const run=async(b,words,fn,after)=>{b.disabled=true; say.textContent=words;
-    try{await fn(); say.textContent=after}catch(e){say.textContent='That didn\'t work: '+e.message.replace(/\.?$/,'.')}
-    b.disabled=false; await paint()};
-  const again='Press Check these photos to use it. Photos you already checked are only looked at for the new check, and your choices are kept.';
+function manage(){
+  const my=seq, mine=el('div'), more=el('div'), say=el('p',{className:'best',role:'status'}), next=el('div');
+  const run=async(b,words,fn,after,ready)=>{b.disabled=true; say.textContent=words; next.replaceChildren();
+    try{await fn(); say.textContent=after;
+      if(ready) next.append(el('button',{className:'primary',textContent:sum.root?'Check my photos for this now':'Choose a folder to check',onclick:async()=>{
+        if(!sum.root||await check(sum.root)) open('setup')}}),
+        sum.root?el('p',{className:'note',textContent:'Only the new check runs on photos you already checked. Your choices are kept.'}):null)}
+    catch(e){say.textContent='That didn\'t work: '+e.message.replace(/\.?$/,'.')}
+    b.disabled=false; await paint(); await look()};
   const paint=async()=>{
-    const r=await loadPlugins();
-    mine.replaceChildren(...r.plugins.map(p=>{
-      const box=el('input',{type:'checkbox',checked:p.on,disabled:!!p.problem,onchange:()=>run(box,'',()=>tell(p.key,box.checked?'on':'off'),box.checked?again:'Turned off. Its results are kept.')});
+    const r=await get('/api/plugins'); if(my!==seq) return;
+    paintChecks(r.plugins.filter(p=>p.on));
+    mine.replaceChildren(...(r.plugins.length?[el('strong',{textContent:'Installed'})]:[]),...r.plugins.map(p=>{
+      const box=el('input',{type:'checkbox',checked:p.on,disabled:!!p.problem,onchange:()=>run(box,'',()=>tell(p.key,box.checked?'on':'off'),p.title+(box.checked?' is on.':' is off. Its results are kept.'),box.checked)});
       return el('div',{className:'check'},el('div',{className:'bar'},el('label',{},box,p.title),
-          p.ours?el('button',{type:'button',textContent:'Uninstall',ariaLabel:'Uninstall '+p.title,onclick:e=>run(e.target,'Uninstalling…',()=>tell(p.key,'remove'),p.title+' was uninstalled.').then(()=>more.childElementCount&&look())}):null),
+          p.ours?el('button',{textContent:'Uninstall',ariaLabel:'Uninstall '+p.title,onclick:e=>run(e.target,'Uninstalling…',()=>tell(p.key,'remove'),p.title+' was uninstalled.')}):null),
         el('p',{className:'note',textContent:p.about}),
         p.problem?el('p',{className:'best',textContent:'This check can\'t be used. '+p.problem}):null,
         p.trouble?el('p',{className:'best',textContent:'This check had a problem with some photos: '+p.trouble.replace(/\.?$/,'.')+' Check the photos again to retry.'}):null)}));
   };
   const look=async()=>{
-    const list=await get('/api/catalog');
-    more.replaceChildren(...list.map(p=>el('div',{className:'check'},
-      el('div',{className:'bar'},el('strong',{textContent:p.title}),
-        el('button',{type:'button',textContent:p.update?'Update':'Install',ariaLabel:(p.update?'Update ':'Install ')+p.title,onclick:e=>run(e.target,'Downloading…',()=>tell(p.key,'install'),p.title+(p.update?' was updated. ':' was installed and turned on. ')+again).then(look)})),
-      el('p',{className:'note',textContent:p.about}))),
-      ...(list.length?[]:[el('p',{className:'note',textContent:'Nothing new to install right now.'})]));
+    const title=el('strong',{textContent:'Available to install'});
+    if(!more.childElementCount) more.replaceChildren(title,el('p',{className:'note',textContent:'Looking on GitHub…'}));
+    try{
+      const list=await get('/api/catalog');
+      more.replaceChildren(title,...list.map(p=>el('div',{className:'check'},
+        el('div',{className:'bar'},el('span',{textContent:p.title}),
+          el('button',{textContent:p.update?'Update':'Install',ariaLabel:(p.update?'Update ':'Install ')+p.title,onclick:e=>run(e.target,'Downloading…',()=>tell(p.key,'install'),p.title+(p.update?' was updated.':' was installed.'),true)})),
+        el('p',{className:'note',textContent:p.about}))),
+        ...(list.length?[]:[el('p',{className:'note',textContent:'You have everything there is right now.'})]));
+    }catch(e){more.replaceChildren(title,el('p',{className:'note',textContent:'The list could not be loaded: '+e.message.replace(/\.?$/,'.')}),el('button',{textContent:'Try again',onclick:()=>{more.replaceChildren();look()}}))}
   };
-  const see=el('button',{type:'button',textContent:'See what\'s available',onclick:async()=>{see.disabled=true; say.textContent='Looking on GitHub…';
-    try{await look(); say.textContent=''}catch(e){say.textContent='The list could not be loaded: '+e.message.replace(/\.?$/,'.')} see.disabled=false}});
-  paint().catch(e=>{say.textContent=e.message});
-  return el('details',{className:'extras'},el('summary',{textContent:'Extra checks'}),
-    el('p',{className:'note',textContent:'Extra checks look for other things, such as overexposed photos. They only add notes and a list to look through. You still decide about every photo.'}),
-    mine,say,see,more,
-    el('p',{className:'note',textContent:'You can also add checks made by someone else to the plugins folder next to the app. Those are programs that can do anything on your computer, so only use them if you trust the person.'}));
+  main.append(el('div',{className:'extras'},el('h2',{textContent:'Look for more than blur and duplicates'}),
+    el('p',{className:'note',textContent:'Extra checks add notes to photos and a list to look through. You still decide about every photo.'}),
+    say,next,mine,more,
+    el('p',{className:'note',textContent:'You can also add checks made by someone else to the plugins folder next to the app. Those are programs that can do anything on your computer, so only use them if you trust the person.'})));
+  look(); return paint();
+}
+function paintChecks(on,p){  // the row of buttons above an extra check's photos
+  const bar=$('#checks'); if(!bar) return;
+  bar.hidden=!on.length||!sum.root;
+  bar.replaceChildren(...[...on,{key:MANAGE,title:'Add or remove checks'}].map(x=>{
+    const now=p?x===p:x.key===MANAGE; return el('button',{textContent:x.title,ariaPressed:now,className:now?'primary':'',onclick:()=>{picked=x.key;open('extra')}})}));
 }
 async function extra(){
-  const my=seq, r=await loadPlugins(); if(my!==seq) return;
-  const on=r.plugins.filter(p=>p.on), p=on.find(p=>p.key===picked)||on[0];
-  if(!p) return open('setup');
-  if(on.length>1) main.append(el('div',{className:'bar'},...on.map(x=>el('button',{textContent:x.title,ariaPressed:x===p,className:x===p?'primary':'',onclick:()=>{picked=x.key;open('extra')}}))));
-  await blurry(p);
+  const my=seq, r=await get('/api/plugins'); if(my!==seq) return;
+  const on=r.plugins.filter(p=>p.on), p=picked===MANAGE||!sum.root?null:on.find(p=>p.key===picked)||on[0];
+  main.append(el('div',{className:'bar',id:'checks'})); paintChecks(on,p);
+  await (p?blurry(p):manage());
 }
 async function paintProgress(){
   const p=$('#prog'), st=sum.status; if(!p||!st) return;
@@ -421,10 +446,9 @@ addEventListener('keydown',e=>{
   const f={ArrowLeft:()=>step(-1),ArrowRight:()=>step(1),z:flip,k:()=>choose('keep'),r:()=>choose('remove'),Escape:close}[e.key.length===1?e.key.toLowerCase():e.key];
   if(f){e.preventDefault();f()}
 });
-$('#tabs').onclick=e=>{if(e.target.dataset.tab) open(e.target.dataset.tab)};
+$('#tabs').onclick=e=>{const t=e.target.dataset.tab; if(t){if(t==='extra'&&picked===MANAGE) picked=undefined; open(t)}};
 refresh().then(()=>open(sum.photos?'blurry':'setup'));
 lookForUpdate();
-loadPlugins().catch(()=>{});
 </script>
 </body>
 </html>
