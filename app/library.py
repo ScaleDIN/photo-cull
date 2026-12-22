@@ -112,13 +112,13 @@ class Library:
         try:
             self._scan([p.strip().lower() for p in exclude if p.strip()])
         except Exception as e:
-            self.status.update(phase="idle", message=f"Scan failed: {e}")
+            self.status.update(phase="idle", message=f"Something went wrong: {e}")
 
     def _scan(self, exclude):
         found, bad = self.walk(exclude)
         self.status["unreadable"] = bad[:20]
         if self.stop.is_set():
-            self.status.update(phase="idle", message="Stopped while listing files.")
+            self.status.update(phase="idle", message="Stopped before any photos were checked.")
             return
         todo, raws = [], {}
         with self.lock, self.db:
@@ -185,8 +185,8 @@ class Library:
         save()
         self.status["phase"] = "grouping"
         self.regroup()
-        self.status.update(phase="idle", eta=None, message="Stopped. Scan again to continue from here."
-                           if self.stop.is_set() else "Scan complete.")
+        self.status.update(phase="idle", eta=None, message="Stopped."
+                           if self.stop.is_set() else "Finished.")
 
     def regroup(self):
         with self.lock:

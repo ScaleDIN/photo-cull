@@ -11,20 +11,29 @@ duplicates, shows them to you in your browser, and lets you choose which to keep
 
 ## Get started
 
-You need Windows and [Python](https://www.python.org/downloads/) 3.12 or newer.
+You need a Windows 10 or 11 PC and an internet connection for the first start. You don't need a GitHub account.
 
-1. On the GitHub page, choose **Code**, then **Download ZIP**, and unzip it.
-2. Double-click `start.cmd`. The first start needs the internet and takes a little longer, because it installs what it
-   needs into the same folder.
-3. Your browser opens. Type the full path of a photo folder, such as `D:\Photos\2024`, and press **Scan folder**.
+1. **[Download Photo Cull](https://github.com/ScaleDIN/photo-cull/archive/refs/heads/main.zip).** You get a ZIP file.
+2. **Unzip it.** Right-click the ZIP file, choose **Extract All**, then **Extract**.
+3. **Start it.** Open the new folder, then the folder inside it, and double-click **Start Photo Cull**. A black window
+   opens. The first time, it downloads what the app needs, which can take a few minutes. Then your browser opens.
+4. **Choose your photos.** Press **Choose folder**, pick a folder, and press **Check these photos**.
 
-Try a folder with a few hundred photos first. To stop the app, close the black window.
+Try a folder with a few hundred photos first.
+
+**Did Windows show a warning?** Windows warns about apps downloaded from the internet that it doesn't recognise. If you
+trust where you got Photo Cull, choose **More info**, then **Run anyway**, or just **Run**.
+
+**To close the app,** close the black window. **To open it again,** double-click **Start Photo Cull**. Your choices are
+kept.
+
+**To remove the app,** delete its folder. If you moved photos and want them back, press **Put back** first.
 
 ## Sort your photos
 
 ### 1. Out of focus
 
-The softest photos come first. Move the slider right to see more photos, or left to see only the worst ones.
+The blurriest photos come first. Move the slider right to see more photos, or left to see only the worst ones.
 Choose **Keep** or **Remove** for each photo.
 
 Some photos are too dark or too plain to judge, such as fog or an empty sky. Tick
@@ -37,15 +46,15 @@ suggested as the photo to keep. If they are about equally sharp, the larger one 
 
 ![The Duplicates tab, showing a burst of three photos with the sharpest marked Keep and the others Remove](docs/duplicates.jpg)
 
-Three labels tell you to look more closely:
+A yellow note on a group tells you to look more closely:
 
 - **Something moved:** the photos show different moments, such as a bird taking off. The app can't tell which moment you
   want, so it suggests nothing and shows them in the order you took them. Keep your favourites, then press
   **Remove all except the ones I kept**.
-- **This may be a bracket:** the photos have different brightness. You may have taken them on purpose to combine later.
-- **One may be an edit:** the photos have different sizes or are in different folders.
+- **Different brightness:** you may have taken these on purpose to combine later.
+- **Different sizes or folders:** one of the photos may be an edited version.
 
-The button that accepts all suggestions on the page skips groups with these labels.
+**Accept all suggestions on this page** skips these groups, and any group you have already started.
 
 **Want a second opinion?** Press **Save a summary for an AI assistant**. It saves a short text file and preview sheets of the
 groups you haven't finished in the `review` folder next to the app. Nothing is sent anywhere. You can then give
@@ -55,22 +64,22 @@ give it leave your computer.
 ### 3. Remove
 
 Check your choices, then press **Move**. The photos go to a folder named `_PhotoCull_Removed` inside the folder you
-scanned.
+chose.
 
 - **To undo:** press **Put back**. It returns every photo that was moved from this folder.
 - **To free up space:** delete `_PhotoCull_Removed` yourself when you are sure. That can't be undone in the app.
 
 ## Look closely at a photo
 
-Click any photo to open it. In a duplicate group, zoom in and then use the arrow keys to compare the same spot in each
+Click any photo to open it. In a duplicate group, press Z to zoom in, then use the arrow keys to compare the same spot in each
 photo.
 
-![The photo viewer, with buttons for previous, next, 100% zoom, keep, remove and close](docs/viewer.jpg)
+![The photo viewer, with buttons for previous, next, zoom, keep, remove and close](docs/viewer.jpg)
 
 | Key | What it does |
 | --- | --- |
 | ← → | Previous or next photo |
-| Z | Zoom to 100%, or back to fit |
+| Z | Zoom in to full size, or back out |
 | K | Keep |
 | R | Remove |
 | Esc | Close |
@@ -97,21 +106,26 @@ Files with the same name in the same folder count as one photo. If you remove it
 
 **Why were my star photos skipped?**
 They get low sharpness scores and look like duplicates of each other. Folders whose names start with "Astro" are skipped
-unless you change **Folders to skip**.
+unless you change this under **Skip some folders**.
 
-**How long does a scan take?**
+**How long does checking take?**
 It depends mostly on how fast your drive is. A large folder on a network drive can take hours. You can press **Stop**,
-or close the app, and scan the same folder later to continue.
+or close the app, and check the same folder later to continue.
 
 **Where are my choices saved?**
 In the `data` folder next to the app, along with small copies of your photos for display. If you delete `data`, you lose
 your choices and the **Put back** button. Photos you already moved stay in `_PhotoCull_Removed`.
 
 **I closed the app. How do I put photos back?**
-Start it again and scan the same folder. Photos already checked are not checked again.
+Start it again, choose the same folder and press **Check these photos**. Photos already checked are not checked again.
+Then open **3. Remove** and press **Put back**.
 
-**Some files are listed as unreadable. Is that a problem?**
-The app could not open them, so they may be damaged or an unusual type. It leaves them where they are.
+**Some photos couldn't be opened. Is that a problem?**
+They may be damaged or an unusual type. It leaves them where they are.
+
+**How do I get a newer version?**
+Download it again and unzip it to a new folder. To keep your choices, close the app and copy the `data` folder from the
+old folder to the new one.
 
 **What can it miss?**
 Photos blurred by camera shake are harder to detect than photos that are out of focus. Burst photos may not be grouped if
@@ -121,13 +135,14 @@ the view changed a lot between shots. Check a photo yourself before you remove i
 
 | File | What it does |
 | --- | --- |
-| `photo_cull.py` | Starts the app and the local web server |
-| `library.py` | Scans folders, saves choices, moves photos and puts them back |
-| `analyze.py` | Measures sharpness and finds similar photos |
-| `page.html` | The page you see in the browser |
+| `app/photo_cull.py` | Starts the app and the local web server |
+| `app/library.py` | Scans folders, saves choices, moves photos and puts them back |
+| `app/analyze.py` | Measures sharpness and finds similar photos |
+| `app/page.html` | The page you see in the browser |
 
-Run `start.cmd` once to install everything, then run the tests with `.venv\Scripts\python.exe -m unittest`.
-To see the start options, run `start.cmd --help`.
+Run `Start Photo Cull.cmd` once to install everything, then run the tests with
+`python\tools\python.exe -m unittest discover app`. To see the start options, run `"Start Photo Cull.cmd" --help`.
+If there is a `.venv` folder, the start file uses that instead of its own copy of Python.
 
 ## License
 

@@ -2,7 +2,10 @@
 import argparse
 import json
 import os
+import subprocess
+import sys
 import threading
+import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qsl, urlsplit
@@ -13,12 +16,47 @@ import analyze as A
 from library import Library
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+BASE = os.path.dirname(HERE)  # saved choices and summaries go next to the start file
+POWERSHELL = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), r"System32\WindowsPowerShell\v1.0\powershell.exe")
+PICKER = """
+Add-Type -AssemblyName System.Windows.Forms
+$top = New-Object Windows.Forms.Form -Property @{TopMost = $true}
+$d = New-Object Windows.Forms.FolderBrowserDialog
+$d.Description = 'Choose the folder with your photos'
+$d.ShowNewFolderButton = $false
+$d.SelectedPath = $env:PHOTO_CULL_START
+if ($d.ShowDialog($top) -eq 'OK') {
+  [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false
+  [Console]::Write($d.SelectedPath)
+}
+"""
+
+
+def pick_folder(start):
+    """Show the Windows folder window. Returns "" if the person cancels."""
+    r = subprocess.run([POWERSHELL, "-NoProfile", "-STA", "-Command", PICKER], capture_output=True,
+                       env={**os.environ, "PHOTO_CULL_START": start}, creationflags=subprocess.CREATE_NO_WINDOW)
+    if r.returncode or r.stderr.strip():
+        raise OSError("the folder window could not be opened. Type the folder's location instead")
+    return r.stdout.decode("utf-8").strip()
+
+
+class Server(ThreadingHTTPServer):
+    allow_reuse_address = False  # on Windows, True would let two copies share one address
+
+
+def already_running(url):
+    try:
+        with urllib.request.urlopen(url, timeout=3) as r:
+            return b"<title>Photo Cull</title>" in r.read(2000)
+    except OSError:
+        return False
 
 
 class App:
     def __init__(self, data):
         self.data, self.lib, self.worker = data, None, None
-        self.lock = threading.Lock()
+        self.lock, self.picking = threading.Lock(), threading.Lock()
 
     def busy(self):
         return bool(self.worker and self.worker.is_alive())
@@ -29,7 +67,7 @@ class App:
                 return "A scan is already running."
             root = root.strip().strip('"')
             if not os.path.isabs(root) or not os.path.isdir(root):
-                return "That folder can't be opened. Use a full path such as Y:\\Camera Photos."
+                return "That folder can't be opened. Check that the drive is connected, then choose the folder again."
             if not self.lib or self.lib.root != os.path.abspath(root):
                 self.lib = Library(root, self.data)
             self.worker = threading.Thread(target=self.lib.scan, args=(exclude.split(","),), daemon=True)
@@ -116,6 +154,13 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/scan":
             err = app.scan(data["root"], data.get("exclude", ""))
             return self.send(dict(error=err) if err else {}, code=400 if err else 200)
+        if self.path == "/api/pick":
+            if not app.picking.acquire(blocking=False):
+                return self.send(dict(error="The folder window is already open. It may be behind this one."), code=409)
+            try:
+                return self.send(dict(root=pick_folder(data.get("start", ""))))
+            finally:
+                app.picking.release()
         if not lib:
             return self.send(dict(error="Scan a folder first."), code=409)
         if self.path != "/api/stop" and self.headers.get("X-Library") != lib.key:
@@ -128,7 +173,7 @@ class Handler(BaseHTTPRequestHandler):
             lib.decide(data)
             return self.send({})
         if self.path == "/api/save-summary":
-            return self.send(lib.save_summary(os.path.join(HERE, "review")))
+            return self.send(lib.save_summary(os.path.join(BASE, "review")))
         if self.path in ("/api/move", "/api/restore"):
             with app.lock:
                 if app.busy():
@@ -140,14 +185,23 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--port", type=int, default=8765)
-    ap.add_argument("--data", default=os.path.join(HERE, "data"),
+    ap.add_argument("--data", default=os.path.join(BASE, "data"),
                     help="where scan results, thumbnails and decisions are kept")
     ap.add_argument("--no-browser", action="store_true")
     a = ap.parse_args()
-    server = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
-    server.app = App(a.data)
     url = f"http://127.0.0.1:{a.port}/"
-    print(f"Photo Cull is running at {url}\nClose this window or press Ctrl+C to stop.", flush=True)
+    try:
+        server = Server(("127.0.0.1", a.port), Handler)
+    except OSError:
+        if not already_running(url):
+            sys.exit(f"Another program is using the address Photo Cull needs ({url}). Restart the computer and try again.")
+        print("Photo Cull is already open. Showing it in your browser.")
+        if not a.no_browser:
+            webbrowser.open(url)
+        return
+    server.app = App(a.data)
+    print(f"Photo Cull is running.\n\nKeep this window open while you use it. To stop, close this window."
+          f"\nIf your browser didn't open, go to {url}", flush=True)
     if not a.no_browser:
         webbrowser.open(url)
     try:

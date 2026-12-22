@@ -25,10 +25,14 @@ nav button[aria-current=true]{color:var(--text);background:var(--panel);border-c
 #state{margin-left:auto;color:var(--dim);font-size:13px}
 main{padding:20px;max-width:1700px;margin:auto}
 .bar{display:flex;flex-wrap:wrap;gap:12px 20px;align-items:center;margin-bottom:18px}
+.note+.bar{margin-top:14px}
 .bar p,.note{margin:0;color:var(--dim);max-width:75ch}
 .setup{max-width:640px;display:grid;gap:16px}
 .setup label{display:grid;gap:5px}
 .setup h2{margin:0;font-size:20px}
+.setup details label{margin:10px 0 6px}
+.setup summary{cursor:pointer;color:var(--dim)}
+#prog p{margin:10px 0}
 progress{width:100%;accent-color:var(--accent)}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:14px}
 .card{background:var(--panel);border:2px solid var(--line);border-radius:8px;overflow:hidden;min-width:0}
@@ -77,11 +81,11 @@ ul{padding-left:18px}
 </header>
 <main id="main"></main>
 <div id="view" hidden role="dialog" aria-label="Photo viewer">
-  <div id="stage"><span id="wait">Loading full size…</span><img id="big" alt="" draggable="false"></div>
+  <div id="stage"><span id="wait">Loading the full photo…</span><img id="big" alt="" draggable="false"></div>
   <footer>
     <div id="cap"></div>
     <button id="prev">← Previous</button><button id="next">Next →</button>
-    <button id="z">100% (Z)</button><button id="k">Keep (K)</button><button id="r">Remove (R)</button><button id="x">Close (Esc)</button>
+    <button id="z">Zoom in (Z)</button><button id="k">Keep (K)</button><button id="r">Remove (R)</button><button id="x">Close (Esc)</button>
   </footer>
 </div>
 <script>
@@ -102,7 +106,7 @@ const pic=(size,s)=>`/${size}?id=${s.id}&v=${s.v}${s.developed?'d':''}`;
 const num=n=>n.toLocaleString();
 const bytes=b=>b>=1e9?(b/1e9).toFixed(1)+' GB':b>=1e6?(b/1e6).toFixed(1)+' MB':Math.round(b/1e3)+' KB';
 const plural=(n,w)=>num(n)+' '+w+(n===1?'':'s');
-const span=s=>s==null?'':s<90?'under 2 min left':s<5400?Math.round(s/60)+' min left':(s/3600).toFixed(1)+' h left';
+const span=s=>s==null?'':s<90?', less than 2 minutes left':s<5400?`, about ${Math.round(s/60)} minutes left`:`, about ${plural(Math.round(s/3600),'hour')} left`;
 const when=t=>t==null?'':new Date(t*1000).toLocaleString(undefined,{timeZone:'UTC',dateStyle:'medium',timeStyle:'medium'});
 
 async function refresh(){
@@ -111,13 +115,13 @@ async function refresh(){
     const before=sum.stamp, ph=sum.status?.phase;
     sum=await get('/api/summary');
     const st=sum.status;
-    if(!sum.root) $('#state').textContent='No folder scanned yet';
-    else if(st.phase==='idle') $('#state').textContent=plural(sum.photos,'photo')+' checked, '+num(sum.marked)+' marked ('+bytes(sum.bytes)+')';
-    else $('#state').textContent=st.phase==='listing'?'Listing files: '+num(st.found):st.phase==='grouping'?'Finding duplicates…':'Checking '+num(st.done)+' of '+num(st.total)+' '+span(st.eta);
+    if(!sum.root) $('#state').textContent='No folder chosen yet';
+    else if(st.phase==='idle') $('#state').textContent=plural(sum.photos,'photo')+' checked, '+num(sum.marked)+' marked to remove ('+bytes(sum.bytes)+')';
+    else $('#state').textContent=st.phase==='listing'?'Looking for photos: '+num(st.found)+' found so far':st.phase==='grouping'?'Finding similar photos…':num(st.done)+' of '+num(st.total)+' photos checked'+span(st.eta);
     if(key!==sum.key&&key!==undefined&&tab!=='setup'){close(); open(tab)}
     if(tab==='setup') paintProgress();
     if(ph&&ph!=='idle'&&st?.phase==='idle'&&before!==sum.stamp&&tab!=='setup') open(tab);
-  }catch(e){$('#state').textContent='Photo Cull has stopped. Start it again to continue.'}
+  }catch(e){$('#state').textContent='Photo Cull is closed. Double-click Start Photo Cull to open it again.'}
   timer=setTimeout(refresh,sum.status&&sum.status.phase!=='idle'?1000:5000);
 }
 
@@ -146,7 +150,7 @@ function card(s,opt={}){
       el('div',{className:'dim',textContent:s.folder}),
       el('div',{className:'dim',textContent:`${s.w}×${s.h}, ${bytes(s.size)}`}),
       s.taken!=null?el('div',{className:'dim',textContent:when(s.taken)}):null,
-      s.developed?el('div',{className:'best',textContent:'Very dark: checked using the RAW'}):null,
+      s.developed?el('div',{className:'best',textContent:'Very dark: brightened from the RAW to check it'}):null,
       el('div',{textContent:'Sharpness '+s.sharp+(opt.fine?', fine detail '+s.fine:'')}),
       el('div',{className:'choice'},btn('keep','Keep'),btn('remove','Remove'))));
   cards.set(s.id,c); mark(s); return c;
@@ -156,7 +160,7 @@ function open(t){
   if(t!==tab) unsure=false;
   key=sum.key; tab=t; offset=0; shown=[]; cards.clear(); known.clear(); main.replaceChildren(); seq++;
   document.querySelectorAll('#tabs button').forEach(b=>b.setAttribute('aria-current',b.dataset.tab===t));
-  if(t!=='setup'&&!sum.root){main.append(el('p',{className:'note',textContent:'Choose a folder and scan it first.'}));return}
+  if(t!=='setup'&&!sum.root){main.append(el('p',{className:'note',textContent:'Choose a folder first, on the Folder tab.'}));return}
   ({setup,blurry,dups,marked})[t]().catch(e=>main.append(el('p',{textContent:e.message})));
 }
 function hideBox(label){
@@ -172,13 +176,20 @@ function moreButton(fn){
 const reviewed=ids=>hide?ids.filter(i=>known.get(i)?.decision).length:0;
 
 async function setup(){
-  const root=el('input',{type:'text',id:'root',value:sum.root||localStorage.root||'',placeholder:'Y:\\Camera Photos'});
+  const root=el('input',{type:'text',id:'root',value:sum.root||localStorage.root||'',placeholder:'For example D:\\Photos\\2024'});
+  const choose=el('button',{type:'button',textContent:'Choose folder…',onclick:async()=>{
+    choose.disabled=true;
+    try{const r=await post('/api/pick',{start:root.value}); if(r.root) root.value=r.root}catch(e){alert(e.message)}
+    choose.disabled=false}});
   const ex=el('input',{type:'text',id:'ex',value:localStorage.exclude??'Astro*'});
-  const go=el('button',{className:'primary',id:'go',textContent:'Scan folder',type:'submit'});
-  const f=el('form',{className:'setup'},el('h2',{textContent:'Choose a folder to sort'}),
+  const go=el('button',{className:'primary',id:'go',textContent:'Check these photos',type:'submit'});
+  const f=el('form',{className:'setup'},el('h2',{textContent:'Which photos do you want to sort?'}),
+    el('div',{},choose),
     el('label',{},'Folder',root),
-    el('label',{},'Folders to skip, separated by commas',ex),
-    el('p',{className:'note',textContent:'Star photos score badly for focus and look alike, so folders starting with "Astro" are skipped unless you change this.'}),
+    el('p',{className:'note',textContent:'Folders inside it are checked too. Checking only looks at your photos. It doesn\'t change or move them.'}),
+    el('details',{},el('summary',{textContent:'Skip some folders'}),
+      el('label',{},'Names of folders to skip, with commas between them',ex),
+      el('p',{className:'note',textContent:'"Astro*" skips every folder whose name starts with Astro. Star photos often look blurred and alike to the app, so it can\'t judge them well. Clear the box to check everything.'})),
     el('div',{},go),el('div',{id:'prog'}));
   f.onsubmit=async e=>{e.preventDefault(); localStorage.root=root.value; localStorage.exclude=ex.value;
     try{await post('/api/scan',{root:root.value,exclude:ex.value}); refresh()}catch(err){alert(err.message)}};
@@ -192,10 +203,10 @@ async function paintProgress(){
     kids.push(st.phase==='analyzing'?el('progress',{max:st.total||1,value:st.done}):el('progress'),
       el('p',{textContent:$('#state').textContent}),
       el('button',{type:'button',textContent:'Stop',onclick:()=>post('/api/stop').then(refresh)}),
-      el('p',{className:'note',textContent:'You can stop at any time. The next scan continues from the same place.'}));
+      el('p',{className:'note',textContent:'You can stop at any time. Check the same folder again later to carry on from where you stopped.'}));
   }else{
-    if(st.message) kids.push(el('p',{textContent:st.message+' '+plural(sum.photos,'photo')+' checked, '+plural(sum.groups,'duplicate group')+'.'}));
-    if(sum.failed) kids.push(el('button',{type:'button',textContent:'Show '+plural(sum.failed,'unreadable file'),onclick:async()=>{
+    if(st.message) kids.push(el('p',{textContent:st.message+' '+plural(sum.photos,'photo')+' checked, '+plural(sum.groups,'group')+' of similar photos found.'}));
+    if(sum.failed) kids.push(el('button',{type:'button',textContent:'Show '+plural(sum.failed,'photo')+' that couldn\'t be opened',onclick:async()=>{
       const list=await get('/api/failed'); clearTimeout(timer);
       p.append(el('ul',{},...list.map(x=>el('li',{className:'dim',textContent:x.path+': '+x.error}))))}}));
   }
@@ -209,7 +220,7 @@ async function blurry(){
   const bars=el('div',{id:'hist'},...hist.map(n=>{const i=el('i');i.style.height=n?Math.max(4,100*Math.sqrt(n)/top)+'%':'0';return i}));
   const label=el('span');
   const paint=()=>{[...bars.children].forEach((b,i)=>b.classList.toggle('in',i<limit));
-    label.textContent=`Below ${limit}: ${plural(hist.slice(0,limit).reduce((a,b)=>a+b,0),'photo')}`};
+    label.textContent=`Sharpness below ${limit}: ${plural(hist.slice(0,limit).reduce((a,b)=>a+b,0),'photo')}`};
   const slide=el('input',{type:'range',id:'limit',min:1,max:100,value:limit,ariaLabel:'Sharpness limit',oninput:()=>{limit=+slide.value;paint()},
     onchange:()=>{localStorage.limit=limit;open('blurry')}});
   paint();
@@ -217,14 +228,14 @@ async function blurry(){
   const dk=el('input',{type:'checkbox',checked:unsure,onchange:()=>{unsure=dk.checked;open('blurry')}});
   main.append(el('div',{className:'bar'},unsure?null:el('div',{},bars,slide),unsure?null:label,hideBox('Hide photos I\'ve decided on'),
       sum.unsure||unsure?el('label',{},dk,` Show only the ${plural(sum.unsure,'photo')} that couldn't be judged`):null,
-      unsure?null:el('button',{textContent:'Remove all undecided on this page',onclick:()=>{const c={};shown.forEach(i=>{if(!known.get(i).decision)c[i]='remove'});
+      unsure?null:el('button',{textContent:'Mark the rest of this page for removal',onclick:()=>{const c={};shown.forEach(i=>{if(!known.get(i).decision)c[i]='remove'});
         const n=Object.keys(c).length; if(n&&confirm(`Mark ${plural(n,'photo')} for removal without opening them?`)) decide(c)}})),
-    el('p',{className:'note',textContent:unsure?'These are too dark or have too little detail to tell whether they are in focus. They are kept out of the main list.':'Softest first. Underexposed photos are brightened before scoring. Drag the slider to widen or narrow the list. Open a photo and press Z to check it at 100%.'}),el('br'),grid);
+    el('p',{className:'note',textContent:unsure?'These are too dark or too plain for the app to tell whether they are in focus, so please check them yourself.':'The blurriest photos come first. Drag the slider right to see more photos, or left to see fewer. Click a photo to see it larger, then press Z to zoom in.'}),el('br'),grid);
   const load=async()=>{
     const rows=await get(`/api/blurry?limit=${limit}&offset=${offset-reviewed(shown)}&hide=${+hide}&unsure=${+unsure}`); if(my!==seq) return;
     offset+=rows.length;
     for(const s of rows) if(!known.has(s.id)){shown.push(s.id);grid.append(card(s))}
-    if(!shown.length) grid.append(el('p',{className:'note',textContent:unsure?'Nothing left to review here.':'Nothing to review below this limit.'}));
+    if(!shown.length) grid.append(el('p',{className:'note',textContent:unsure?'Nothing left to look at here.':'Nothing left to look at here. Drag the slider right to see more photos.'}));
     if(rows.length===60) moreButton(load); else $('#more')?.remove();
   };
   await load();
@@ -235,9 +246,9 @@ async function dups(){
   const suggest=g=>{const c={};g.items.forEach(s=>c[s.id]=s.id===g.best?'keep':'remove');return c};
   const done=g=>g.items.filter(s=>known.get(s.id).decision!=='remove').length<2||g.items.every(s=>known.get(s.id).decision);
   main.append(el('div',{className:'bar'},count,hideBox('Hide groups I\'ve finished'),
-      el('button',{textContent:'Use suggestion for all untouched groups on this page (skips labelled groups)',onclick:()=>{
+      el('button',{textContent:'Accept all suggestions on this page',onclick:()=>{
         const c={};for(const g of groups.values()) if(!g.moved&&!g.mixed&&!g.versions&&g.items.every(s=>!known.get(s.id).decision)) Object.assign(c,suggest(g)); decide(c)}})),
-    el('p',{className:'note',textContent:'The sharpest photo is suggested as the keeper. When sharpness is about equal, the larger one is. If something moved between shots, they are shown in the order taken, with no suggestion. Nothing is marked until you choose.'}),list);
+    el('p',{className:'note',textContent:'The app suggests keeping the sharpest photo in each group, or the largest if they are about equally sharp. Groups with a yellow note need your own eye, so Accept all skips them. It also skips groups you have started.'}),list);
   const note=el('p',{className:'note'});
   const save=el('button',{textContent:'Save a summary for an AI assistant',onclick:async()=>{
     save.disabled=true; note.textContent='Saving…';
@@ -248,14 +259,14 @@ async function dups(){
   const load=async()=>{
     const skip=hide?[...groups.values()].filter(done).length:0;
     const r=await get(`/api/duplicates?offset=${groups.size-skip}&hide=${+hide}`); if(my!==seq) return;
-    if(!groups.size) count.textContent=plural(r.total,'group')+' to look at';
+    if(!groups.size) count.textContent=plural(r.total,'group')+' of similar photos to look at';
     for(const g of r.groups){
       if(groups.has(g.key)) continue;
       groups.set(g.key,g);
       const ids=g.items.map(s=>s.id); shown.push(...ids);
       list.append(el('section',{className:'group'},
         el('div',{className:'bar'},el('strong',{textContent:'Group '+g.key+': '+(g.identical?plural(g.items.length,'identical copy').replace('copys','copies'):plural(g.items.length,'similar photo'))}),
-          g.mixed?el('span',{className:'best',textContent:'Exposures differ: this may be a bracket'}):null,
+          g.mixed?el('span',{className:'best',textContent:'Different brightness: you may have taken these to combine later'}):null,
           g.versions?el('span',{className:'best',textContent:'Different sizes or folders: one may be an edit'}):null,
           g.moved?el('span',{className:'best',textContent:'Something moved: choose the best moment yourself'}):null,
           g.moved?el('button',{textContent:'Remove all except the ones I kept',onclick:()=>{
@@ -263,9 +274,9 @@ async function dups(){
             decide(Object.fromEntries(ids.filter(i=>known.get(i).decision!=='keep').map(i=>[i,'remove'])))}}):
           el('button',{textContent:'Keep suggested, remove the rest',onclick:()=>decide(suggest(g))}),
           el('button',{textContent:'Keep all',onclick:()=>decide(Object.fromEntries(ids.map(i=>[i,'keep'])))})),
-        el('div',{className:'grid'},...g.items.map(s=>card(s,{scope:ids,fine:g.same_size,best:s.id===g.best?(g.identical?'Suggested keeper':'Suggested keeper: sharpest'):null})))));
+        el('div',{className:'grid'},...g.items.map(s=>card(s,{scope:ids,fine:g.same_size,best:s.id===g.best?'Suggested keeper':null})))));
     }
-    if(!groups.size) list.append(el('p',{className:'note',textContent:'No duplicate groups left to review.'}));
+    if(!groups.size) list.append(el('p',{className:'note',textContent:'No similar photos left to look at.'}));
     if(r.groups.length===20) moreButton(load); else $('#more')?.remove();
   };
   await load();
@@ -284,10 +295,10 @@ async function marked(){
   };
   main.append(el('div',{className:'bar'},
       el('button',{className:'primary',disabled:!sum.marked,textContent:`Move ${plural(sum.marked,'photo')} (${bytes(sum.bytes)})`,onclick:()=>{
-        if(confirm(`Move ${plural(sum.marked,'photo')} to ${sum.removed_dir}?`+(r.wiped?`\n\nIn ${plural(r.wiped,'duplicate group')}, every copy is marked, so none would be left.`:''))) act('/api/move','moved')}}),
+        if(confirm(`Move ${plural(sum.marked,'photo')} to ${sum.removed_dir}?`+(r.wiped?`\n\nIn ${plural(r.wiped,'group')} of similar photos, every photo is marked, so none would be left.`:''))) act('/api/move','moved')}}),
       sum.moved?el('button',{textContent:`Put back ${plural(sum.moved,'moved photo')}`,onclick:()=>act('/api/restore','restored')}):null),
-    el('p',{className:'note',textContent:`Photos move to ${sum.removed_dir}, with their RAW and sidecar files. They still take up space until you delete that folder yourself.`}));
-  if(r.wiped) main.append(el('p',{className:'best',textContent:`In ${plural(r.wiped,'duplicate group')}, every copy is marked.`}));
+    el('p',{className:'note',textContent:`Photos move to ${sum.removed_dir}, with any RAW and settings files that belong to them. Nothing is deleted, so they still take up space until you delete that folder yourself.`}));
+  if(r.wiped) main.append(el('p',{className:'best',textContent:`In ${plural(r.wiped,'group')} of similar photos, every photo is marked.`}));
   const grid=el('div',{className:'grid'}); main.append(el('br'),grid);
   const add=rows=>{offset+=rows.length; for(const s of rows) if(!known.has(s.id)){shown.push(s.id);grid.append(card(s))}
     if(rows.length===60) moreButton(async()=>{const gone=shown.filter(i=>known.get(i).decision!=='remove').length;
@@ -304,10 +315,10 @@ function load(){
   const s=known.get(list[at]); $('#view').className=s.decision||'';
   $('#cap').textContent=`${at+1} of ${list.length}: ${s.name}, sharpness ${s.sharp}, ${s.w}×${s.h}, ${s.folder}${s.developed?'. Brightened from the RAW, half size':''}`;
   $('#prev').disabled=at===0; $('#next').disabled=at===list.length-1;
-  $('#wait').textContent='Loading full size…'; $('#wait').hidden=false; big.src=pic('thumb',s);
+  $('#wait').textContent='Loading the full photo…'; $('#wait').hidden=false; big.src=pic('thumb',s);
   const full=new Image(); full.src=pic('full',s);
   full.onload=()=>{if(known.get(list[at])===s&&!$('#view').hidden){big.src=full.src;$('#wait').hidden=true}};
-  full.onerror=()=>{if(list[at]===s.id) $('#wait').textContent='The full-size photo could not be opened.'};
+  full.onerror=()=>{if(list[at]===s.id) $('#wait').textContent='The full photo could not be opened.'};
   if(at+1<list.length) new Image().src=pic('full',known.get(list[at+1]));
 }
 function place(){
@@ -315,7 +326,7 @@ function place(){
   const k=zoom?1/devicePixelRatio:Math.min(W/w,H/h);
   const pos=(c,size,box)=>size*k<=box?(box-size*k)/2:Math.min(0,Math.max(box-size*k,box/2-c*size*k));
   big.style.transform=`translate(${pos(cx,w,W)}px,${pos(cy,h,H)}px) scale(${k})`;
-  stage.classList.toggle('zoom',zoom); $('#z').textContent=zoom?'Fit (Z)':'100% (Z)';
+  stage.classList.toggle('zoom',zoom); $('#z').textContent=zoom?'Zoom out (Z)':'Zoom in (Z)';
 }
 function step(d){if(list[at+d]!=null){at+=d;load()}}
 function close(){$('#view').hidden=true;document.body.style.overflow='';big.removeAttribute('src');returnTo?.focus()}

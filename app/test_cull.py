@@ -120,7 +120,7 @@ class Workflow(unittest.TestCase):
         shutil.rmtree(self.tmp)
 
     def test_scan_and_focus(self):
-        self.assertEqual(self.lib.status["message"], "Scan complete.")
+        self.assertEqual(self.lib.status["message"], "Finished.")
         self.assertNotIn("stars.jpg", self.all)
         self.assertEqual(len(self.all), 21)
         self.assertEqual(self.lib.summary()["failed"], 1)
