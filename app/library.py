@@ -71,15 +71,18 @@ class Library:
         self.db.executescript("PRAGMA journal_mode=WAL;" + SCHEMA)
         columns = [r["name"] for r in self.db.execute("PRAGMA table_info(shots)")]
         with self.db:  # saved by an older version: check again what it could have missed, keep all choices
+            saved_by = self.db.execute("PRAGMA user_version").fetchone()[0]
             if "developed" not in columns:
                 self.db.execute("ALTER TABLE shots ADD COLUMN developed INT")
                 self.db.execute("UPDATE shots SET sharp=NULL WHERE unsure=1")
             if "shaken" not in columns:
                 self.db.execute("ALTER TABLE shots ADD COLUMN shaken INT")
                 self.db.execute("UPDATE shots SET sharp=NULL WHERE sharp>=40 AND unsure=0")
-            elif self.db.execute("PRAGMA user_version").fetchone()[0] < 1:  # versions 2 and 3 called some sharp pictures shaken
+            elif saved_by < 1:  # versions 2 and 3 called some sharp pictures shaken
                 self.db.execute("UPDATE shots SET sharp=NULL WHERE sharp<60 AND unsure=0")
-            self.db.execute("PRAGMA user_version=1")
+            if saved_by < 2:  # up to version 7: sharp photos in fog couldn't be judged, some long shakes were missed
+                self.db.execute("UPDATE shots SET sharp=NULL WHERE unsure=1 OR sharp>=40 AND sharp<65")
+            self.db.execute("PRAGMA user_version=2")
         self.lock = threading.RLock()
         self.stop = threading.Event()
         self.status = dict(phase="idle", found=0, total=0, done=0, errors=0, unreadable=[], message="", eta=None)

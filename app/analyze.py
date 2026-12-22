@@ -88,9 +88,14 @@ def develop(path):
 
 def noisy(gray):
     """Whether grain is strong enough, even in the smoothest areas, to pass for sharp edges."""
-    g = cv2.GaussianBlur(fit(gray, WORK), (0, 0), 0.7).astype(np.float32)
-    grain = (g - cv2.GaussianBlur(g, (0, 0), 2)) ** 2
-    return float(np.percentile(np.sqrt(cv2.blur(grain, (32, 32))[16::32, 16::32]), 20)) > 4
+    return grain(fit(gray, WORK), 20) > 4
+
+
+def grain(gray, share):
+    """Strength of the finest detail in the area that is smoother than all but this percentage of the areas."""
+    g = cv2.GaussianBlur(gray, (0, 0), 0.7).astype(np.float32)
+    rough = (g - cv2.GaussianBlur(g, (0, 0), 2)) ** 2
+    return float(np.percentile(np.sqrt(cv2.blur(rough, (32, 32))[16::32, 16::32]), share))
 
 
 def _sampled_hash(path, block=1 << 17):
@@ -123,7 +128,11 @@ def fit(img, edge):
 
 # ---------- focus ----------
 
-def _tile_scores(gray, rows, cols):
+CLEAR = 30            # light/dark difference that an edge needs, in pixel values
+FAINT = (20, 15, 12)  # tried in turn if a photo has too few clear edges, as in fog
+
+
+def _tile_scores(gray, rows, cols, least=CLEAR):
     """Edge steepness per tile, 0-100, or -1 where a tile has no usable edges.
 
     At each edge, slope divided by the local light/dark difference is about 1/(edge width).
@@ -138,7 +147,7 @@ def _tile_scores(gray, rows, cols):
     span = cv2.dilate(g, k) - cv2.erode(g, k)
     # The steepest slope in a 9x9 window is at least span / diagonal (0.088). Anything lower
     # is smooth surface next to an edge, not an edge itself.
-    ridge = (span > 30) & (mag > 0.08 * span) & (mag >= cv2.dilate(mag, np.ones((3, 3), np.uint8)))
+    ridge = (span > least) & (mag > 0.08 * span) & (mag >= cv2.dilate(mag, np.ones((3, 3), np.uint8)))
     y, x = np.nonzero(ridge)
     out = np.full(rows * cols, -1.0)
     if len(y) == 0:
@@ -162,13 +171,29 @@ def _tile_scores(gray, rows, cols):
 MAX_LIFT = 8  # about 6 stops, since pixel values are gamma-encoded
 
 
+def _faint_tiles(small, rows, cols):
+    """(tile scores, difference used) from faint edges, or None if they don't show that the photo is sharp.
+
+    Fog hides contrast, not sharpness. But soft faint edges may just be cloud, so they are no proof of blur.
+    Grain has steep edges too, so only differences far above it count.
+    """
+    rough = grain(small, 50)
+    for least in FAINT:
+        if least < 10 * rough:
+            return None
+        tiles = _tile_scores(small, rows, cols, least)
+        if (tiles >= 0).sum() >= 5:
+            return (tiles, least) if np.sort(tiles)[-5:].mean() >= 45 else None
+    return None
+
+
 SHAKE_WORK, SHAKE_TILE = 3200, 256
+LONG_WORK, LONG_TILE = 1200, 128
 
 
-@functools.lru_cache(1)
-def _shake_filters():
+@functools.lru_cache(2)
+def _shake_filters(n):
     """A soft-edged window, and masks for coarse and fine detail in eight directions."""
-    n = SHAKE_TILE
     window = np.outer(np.hanning(n), np.hanning(n)).astype(np.float32)
     fy, fx = np.meshgrid(np.fft.fftfreq(n), np.fft.rfftfreq(n), indexing="ij")
     freq, direction = np.hypot(fx, fy), (np.degrees(np.arctan2(fy, fx)) % 180 + 11.25) // 22.5 % 8
@@ -192,6 +217,48 @@ def _outlines(gray):
     return (min(found), min(found) / max(found)) if len(found) >= 6 else (1.0, 1.0)
 
 
+def _fine_detail(g, n, step):
+    """Fine compared with coarse detail in eight directions, for each area with structure, and whether it is textured."""
+    window, coarse, fine = _shake_filters(n)
+    h, w = g.shape
+    ratios, textured = [], []
+    for y in range(0, h - n + 1, step):
+        row = np.stack([g[y:y + n, x:x + n] for x in range(0, w - n + 1, step)]) if w >= n else []
+        row = [t - t.mean() for t in row if t.std() >= 8]
+        if not row:
+            continue
+        power = np.abs(np.fft.rfft2(np.stack(row) * window)).reshape(len(row), -1) ** 2 / (window ** 2).sum()
+        lo, hi = power @ coarse.T, power @ fine.T
+        ok = (lo >= 150).all(1)
+        ratios.append(np.log10((hi[ok] + 1e-3) / lo[ok]))
+        textured.append((lo[ok].min(1) >= .06 * lo[ok].max(1)))
+    return (np.concatenate(ratios), np.concatenate(textured)) if ratios else (np.empty((0, 8)), np.empty(0, bool))
+
+
+def _lacking(r):
+    """(fine detail in the best areas, how much one direction lacks it across the frame)."""
+    best = np.sort(r.min(1))[-5:].mean()
+    shared = np.ptp(np.median(r - r.mean(1, keepdims=True), 0))
+    return best, shared
+
+
+def _long_shake_limit(g, score, why):
+    """For photos where the usual test finds too little texture, such as a tree against an empty sky.
+
+    A long smear wipes out coarse detail too, so that nothing seems textured. In a smaller copy the smear is shorter.
+    Few areas make this less certain, so only a clear case counts: the sharpest planes and birds against the sky
+    reach 3.6, and nearly all photos given a long smear are above 4.
+    """
+    r, even = _fine_detail(fit(g, LONG_WORK), LONG_TILE, LONG_TILE // 4)
+    why.update(long_areas=int(even.sum()))
+    if even.sum() < 12:
+        return 100.0
+    best, shared = _lacking(r[even])
+    limit = float(np.clip(40 + (3.9 - (shared - best)) * 300, 0, 100))
+    why.update(long_best=float(best), long_shared=float(shared), long_limit=limit)
+    return limit + (100 - limit) * float(np.clip((score - 73.5) / 4.5, 0, 1))
+
+
 def shake_limit(gray_full, score, why=None):
     """Highest score a photo deserves given its edge score and its shake or movement blur, 0-100 (100 = no sign of it).
 
@@ -202,29 +269,14 @@ def shake_limit(gray_full, score, why=None):
     no verdict. Tuned on photos of birds, landscapes, streets and balloons, checked by eye near the limit.
     """
     why = {} if why is None else why
-    n, (window, coarse, fine) = SHAKE_TILE, _shake_filters()
     g = fit(gray_full, SHAKE_WORK).astype(np.float32)
-    h, w = g.shape
-    ratios, textured = [], []
-    for y in range(0, h - n + 1, n * 3 // 4):
-        row = np.stack([g[y:y + n, x:x + n] for x in range(0, w - n + 1, n * 3 // 4)]) if w >= n else []
-        row = [t - t.mean() for t in row if t.std() >= 8]
-        if not row:
-            continue
-        power = np.abs(np.fft.rfft2(np.stack(row) * window)).reshape(len(row), -1) ** 2 / (window ** 2).sum()
-        lo, hi = power @ coarse.T, power @ fine.T
-        ok = (lo >= 150).all(1)
-        ratios.append(np.log10((hi[ok] + 1e-3) / lo[ok]))
-        textured.append((lo[ok].min(1) >= .06 * lo[ok].max(1)))
-    r = np.concatenate(ratios) if ratios else np.empty((0, 8))
-    even = np.concatenate(textured) if ratios else np.empty(0, bool)
+    r, even = _fine_detail(g, SHAKE_TILE, SHAKE_TILE * 3 // 4)
     why.update(shake_areas=len(r), shake_textured=int(even.sum()))
     if even.sum() >= 12:
         r = r[even]
     elif len(r) < 40:
-        return 100.0
-    best = np.sort(r.min(1))[-5:].mean()
-    shared = np.ptp(np.median(r - r.mean(1, keepdims=True), 0))
+        return _long_shake_limit(g, score, why)
+    best, shared = _lacking(r)
     limit = float(np.clip(40 + (3.05 - (shared - best)) * 60, 0, 100))
     why.update(shake_best=float(best), shake_shared=float(shared), shake_first_limit=limit)
     if limit >= score:
@@ -250,9 +302,12 @@ def focus(gray_full, why=None):
     if lift > 1:
         gray_full = gray_full.astype(np.float32) * min(lift, MAX_LIFT)
     rows, cols = (8, 12) if gray_full.shape[1] >= gray_full.shape[0] else (12, 8)
-    tiles = _tile_scores(fit(gray_full, WORK), rows, cols)
+    small, least = fit(gray_full, WORK), CLEAR
+    tiles = _tile_scores(small, rows, cols)
+    if lift == 1 and (tiles >= 0).sum() < 5:
+        tiles, least = _faint_tiles(small, rows, cols) or (tiles, least)
     best = [t for t in np.argsort(-tiles)[:5] if tiles[t] >= 0]
-    why.update(white=white, lift=lift, tiles_with_edges=int((tiles >= 0).sum()), tiles=rows * cols,
+    why.update(white=white, lift=lift, tiles_with_edges=int((tiles >= 0).sum()), tiles=rows * cols, least=least,
                best_tiles=[[int(t) // cols, int(t) % cols, round(float(tiles[t]), 1)] for t in best])
     if not best:
         return 0.0, 0.0, True, lift > 1, False
@@ -262,7 +317,8 @@ def focus(gray_full, why=None):
     for t in best:
         r, c = divmod(int(t), cols)
         crop = gray_full[r * h // rows:(r + 1) * h // rows, c * w // cols:(c + 1) * w // cols]
-        fine.append(max(0.0, _tile_scores(crop, 1, 1)[0]))
+        full = _tile_scores(crop, 1, 1, least)[0]
+        fine.append(full if full >= 0 else 0.0 if least == CLEAR else tiles[t])
     score, fine = min(100.0, score), min(100.0, float(np.mean(fine)))
     limit = shake_limit(gray_full, score, why)
     why.update(edges=score, edges_full_size=fine, limit=limit)

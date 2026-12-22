@@ -229,6 +229,55 @@ class Workflow(unittest.TestCase):
                 self.assertGreater(score, 55)
                 self.assertFalse(shaken)
 
+    def test_fog(self):
+        rng = np.random.default_rng(8)
+        view = cv2.cvtColor(cv2.resize(scene(42), (3600, 2400)), cv2.COLOR_BGR2GRAY).astype(np.float32)
+        faint = 170 + (view - view.mean()) * .12  # fog takes away contrast, not sharpness
+        for name, img, unsure in (("sharp", faint, False), ("soft", blur(faint, 14), True), ("only grain", np.full_like(faint, 170), True)):
+            with self.subTest(name):
+                why = {}
+                g = np.clip(img + rng.normal(0, 1.5, img.shape), 0, 255).astype(np.uint8)
+                score, _, no_verdict, _, shaken = analyze.focus(g, why)
+                self.assertEqual((no_verdict, shaken), (unsure, False))
+                if not unsure:
+                    self.assertLess(why["least"], analyze.CLEAR)
+                    self.assertGreater(score, 45)
+
+    def test_long_shake_in_a_mostly_empty_photo(self):
+        rng = np.random.default_rng(9)
+        img = np.full((2400, 3600), 225, np.float32)
+        for _ in range(500):  # a tree in the corner of an empty sky
+            x, y = int(rng.integers(2700, 3600)), int(rng.integers(1500, 2400))
+            dx, dy = (int(v) for v in rng.integers(-90, 90, 2))
+            cv2.line(img, (x, y), (x + dx, y + dy), int(rng.integers(20, 140)), int(rng.integers(3, 14)), cv2.LINE_AA)
+        for length, expected in ((0, False), (70, True)):
+            with self.subTest(length):
+                why = {}
+                g = cv2.blur(img, (length, 1)) if length else img
+                score, _, _, _, shaken = analyze.focus(g.astype(np.uint8), why)
+                if length:
+                    self.assertIn("long_limit", why)  # too little texture for the usual test
+                self.assertEqual((shaken, score < 40), (expected, expected))
+
+    def test_results_from_before_fog_was_judged(self):
+        again = sum(40 <= s["sharp"] < 65 for s in self.all.values()) + 3  # two unsure photos and the broken file
+        self.lib.decide({self.all["sharp.jpg"]["id"]: "keep"})
+        with self.lib.db as db:
+            db.execute("PRAGMA user_version=1")
+        lib = Library(self.root, os.path.join(self.tmp, "data"))
+        try:
+            lib.scan(["Astro*"])
+            self.assertEqual(lib.status["total"], again)
+            self.assertEqual([s["name"] for s in lib.blurry(101, 0, False) if s["decision"] == "keep"], ["sharp.jpg"])
+        finally:
+            lib.db.close()
+        lib = Library(self.root, os.path.join(self.tmp, "data"))
+        try:
+            lib.scan(["Astro*"])
+            self.assertEqual(lib.status["total"], 1)  # only once; the broken file is always tried again
+        finally:
+            lib.db.close()
+
     def test_results_from_versions_that_overdid_shake(self):
         self.lib.decide({self.all["sharp.jpg"]["id"]: "keep"})
         with self.lib.db as db:

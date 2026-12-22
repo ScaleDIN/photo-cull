@@ -42,7 +42,7 @@ Choose **Keep** or **Remove** for each photo.
 
 Photos blurred by camera shake or movement are here too. They have a yellow note: **Looks shaken or blurred**.
 
-Some photos are too dark or too plain to judge, such as fog or an empty sky. Tick
+Some photos are too dark or too plain to judge, such as very thick fog or an empty sky. Tick
 **Show only the photos that couldn't be judged** to see them.
 
 ### 2. Duplicates
