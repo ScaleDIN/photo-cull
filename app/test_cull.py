@@ -120,6 +120,20 @@ class Workflow(unittest.TestCase):
         self.lib.db.close()
         shutil.rmtree(self.tmp)
 
+    def test_log(self):
+        with open(self.lib.log_file, encoding="utf-8") as f:
+            first, *photos = map(json.loads, f)
+        self.assertEqual(first["folder"], self.lib.root)
+        self.assertEqual(first["to_check"], len(photos))
+        by = {os.path.basename(d["photo"]): d for d in photos}
+        self.assertLess(by["soft.jpg"]["edges"], by["sharp.jpg"]["edges"])
+        self.assertIn("limit", by["sharp.jpg"])
+        with mock.patch("library.LOG_MOST", 10):
+            self.lib.log([dict(photo="next")])
+        self.assertTrue(os.path.exists(self.lib.log_file + ".old"))
+        with mock.patch("builtins.open", side_effect=PermissionError):
+            self.lib.log([dict(photo="locked")])  # doesn't raise
+
     def test_scan_and_focus(self):
         self.assertEqual(self.lib.status["message"], "Finished.")
         self.assertNotIn("stars.jpg", self.all)

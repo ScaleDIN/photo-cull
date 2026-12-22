@@ -1,4 +1,4 @@
 {
-  "version": 6,
-  "notes": "The Folder tab keeps the folder you chose when you look at another tab."
+  "version": 7,
+  "notes": "Photo Cull now writes down what it measured in data\\check-log.jsonl, to help find out why a photo was judged wrongly."
 }

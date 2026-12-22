@@ -192,7 +192,7 @@ def _outlines(gray):
     return (min(found), min(found) / max(found)) if len(found) >= 6 else (1.0, 1.0)
 
 
-def shake_limit(gray_full, score):
+def shake_limit(gray_full, score, why=None):
     """Highest score a photo deserves given its edge score and its shake or movement blur, 0-100 (100 = no sign of it).
 
     Edges that run along a shake stay sharp, so the edge score can miss it. Here each area with structure
@@ -201,6 +201,7 @@ def shake_limit(gray_full, score):
     Lines on a plain background (a rope, a stem) look like shake, so without enough real texture there is
     no verdict. Tuned on photos of birds, landscapes, streets and balloons, checked by eye near the limit.
     """
+    why = {} if why is None else why
     n, (window, coarse, fine) = SHAKE_TILE, _shake_filters()
     g = fit(gray_full, SHAKE_WORK).astype(np.float32)
     h, w = g.shape
@@ -217,6 +218,7 @@ def shake_limit(gray_full, score):
         textured.append((lo[ok].min(1) >= .06 * lo[ok].max(1)))
     r = np.concatenate(ratios) if ratios else np.empty((0, 8))
     even = np.concatenate(textured) if ratios else np.empty(0, bool)
+    why.update(shake_areas=len(r), shake_textured=int(even.sum()))
     if even.sum() >= 12:
         r = r[even]
     elif len(r) < 40:
@@ -224,21 +226,25 @@ def shake_limit(gray_full, score):
     best = np.sort(r.min(1))[-5:].mean()
     shared = np.ptp(np.median(r - r.mean(1, keepdims=True), 0))
     limit = float(np.clip(40 + (3.05 - (shared - best)) * 60, 0, 100))
+    why.update(shake_best=float(best), shake_shared=float(shared), shake_first_limit=limit)
     if limit >= score:
         return limit
     # Noise removal and drawings lack fine detail too. In a shaken photo the outlines are also soft in one direction.
     softest, evenness = _outlines(g)
+    why.update(outline_softest=float(softest), outline_evenness=float(evenness))
     doubt = max((score - 73.5) / 4.5, (softest - .235) / .02, (evenness - .68) / .07)
     return limit + (100 - limit) * float(np.clip(doubt, 0, 1))
 
 
-def focus(gray_full):
+def focus(gray_full, why=None):
     """(score at WORK size, score of the best areas at full resolution, unsure, underexposed, shaken).
 
     Only the sharpest few tiles count, so a sharp subject on a soft background passes.
     Unsure means too dark, or too little detail (fog, plain sky), for the score to be trusted.
     Underexposed photos (say, shot for ISO invariance) are brightened before scoring.
+    why, if given, is filled with the measurements behind the result, for the log.
     """
+    why = {} if why is None else why
     white = float(np.percentile(fit(gray_full, 400), 99))
     lift = 1.0 if white >= 150 else 200 / max(white, 1)
     if lift > 1:
@@ -246,6 +252,8 @@ def focus(gray_full):
     rows, cols = (8, 12) if gray_full.shape[1] >= gray_full.shape[0] else (12, 8)
     tiles = _tile_scores(fit(gray_full, WORK), rows, cols)
     best = [t for t in np.argsort(-tiles)[:5] if tiles[t] >= 0]
+    why.update(white=white, lift=lift, tiles_with_edges=int((tiles >= 0).sum()), tiles=rows * cols,
+               best_tiles=[[int(t) // cols, int(t) % cols, round(float(tiles[t]), 1)] for t in best])
     if not best:
         return 0.0, 0.0, True, lift > 1, False
     score = float(np.mean(tiles[best]))
@@ -256,7 +264,8 @@ def focus(gray_full):
         crop = gray_full[r * h // rows:(r + 1) * h // rows, c * w // cols:(c + 1) * w // cols]
         fine.append(max(0.0, _tile_scores(crop, 1, 1)[0]))
     score, fine = min(100.0, score), min(100.0, float(np.mean(fine)))
-    limit = shake_limit(gray_full, score)
+    limit = shake_limit(gray_full, score, why)
+    why.update(edges=score, edges_full_size=fine, limit=limit)
     return min(score, limit), min(fine, limit), lift > MAX_LIFT or len(best) < 5, lift > 1, limit < min(score, 40)
 
 
@@ -271,11 +280,11 @@ def hashes(gray):
     return p, np.packbits(s[:, 1:] > s[:, :-1]).tobytes()
 
 
-def analyze(path, raw=None, loaded=None):
-    """Measure one photo. raw is its RAW file, used only if the photo is too dark to judge."""
+def analyze(path, raw=None, loaded=None, why=None):
+    """Measure one photo. raw is its RAW file, used only if the photo is too dark to judge. For why, see focus."""
     img, dims, digest, taken = loaded or load(path)
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-    sharp, fine, unsure, under, shaken = focus(gray)
+    sharp, fine, unsure, under, shaken = focus(gray, why)
     srch, srcw = gray.shape
     developed = False
     if unsure and under and raw:
@@ -285,9 +294,13 @@ def analyze(path, raw=None, loaded=None):
             lit = None
         if lit is not None:
             lit = cv2.cvtColor(lit, cv2.COLOR_BGR2GRAY)
-            again = focus(lit)
+            seen = {}
+            again = focus(lit, seen)
             if not again[2] and not noisy(lit):
                 (sharp, fine, unsure, _, shaken), (srch, srcw), developed = again, lit.shape, True
+                if why is not None:
+                    why.clear()
+                    why.update(seen)
     p, d = hashes(fit(gray, WORK))
     ok, thumb = cv2.imencode(".jpg", fit(img, 360), [cv2.IMWRITE_JPEG_QUALITY, 75])
     return dict(sharp=sharp, fine=fine, srcw=srcw, srch=srch, w=dims[0], h=dims[1],

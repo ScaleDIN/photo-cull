@@ -10,12 +10,14 @@ import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
 import analyze as A
+import update
 from plugins import Failed, view_for_plugins
 
 REMOVED = "_PhotoCull_Removed"
 SKIP = {"@eadir", "#recycle", "#snapshot", "$recycle.bin", "system volume information", REMOVED.lower()}
 COMPANIONS = {".xmp", ".aae", ".mov", ".mp4"}  # sidecars and Live Photo clips follow their photo
 WORKERS = 8
+LOG, LOG_MOST = "check-log.jsonl", 20_000_000  # bytes; then a new log is started and one old one is kept
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS shots(
@@ -62,6 +64,7 @@ class Library:
         self.plugins = plugins
         self.root = os.path.abspath(root)
         os.makedirs(data_dir, exist_ok=True)
+        self.log_file = os.path.join(data_dir, LOG)
         self.key = hashlib.sha1(os.path.normcase(self.root).encode()).hexdigest()[:12]
         self.db = sqlite3.connect(os.path.join(data_dir, self.key + ".sqlite"), check_same_thread=False)
         self.db.row_factory = sqlite3.Row
@@ -83,6 +86,17 @@ class Library:
         self.groups = []
         self.stamp = 0
         self.moved_cache = {}
+
+    def log(self, lines):
+        """Add what was measured to a file on this computer, to find out later why a photo was judged wrongly."""
+        try:
+            if os.path.exists(self.log_file) and os.path.getsize(self.log_file) > LOG_MOST:
+                os.replace(self.log_file, self.log_file + ".old")
+            with open(self.log_file, "a", encoding="utf-8") as f:
+                for d in lines:
+                    f.write(json.dumps({k: round(v, 3) if isinstance(v, float) else v for k, v in d.items()}, ensure_ascii=False) + "\n")
+        except (OSError, ValueError):
+            pass  # a full disk, a locked file or an odd file name must not stop the check
 
     # ---------- scan ----------
 
@@ -165,15 +179,18 @@ class Library:
                     full.add(path)
                     todo.append(path)
         self.status.update(phase="analyzing", total=len(todo))
+        self.log([dict(check=time.strftime("%Y-%m-%d %H:%M:%S"), app=update.current(), folder=self.root, found=len(found),
+                       to_check=len(todo), extra_checks={r.plugin.key: r.plugin.version for r in runners})])
         start = time.time()
         todo_iter, batch = iter(todo), []
 
         def work(path):
+            why = {}
             try:
                 loaded = A.load(path)
-                res = A.analyze(path, raws[path], loaded) if path in full else {}
+                res = A.analyze(path, raws[path], loaded, why) if path in full else {}
             except Exception as e:
-                return path, None, f"{type(e).__name__}: {e}", []
+                return path, None, f"{type(e).__name__}: {e}", [], why
             extra = []
             if any(not r.trouble for r in runners):
                 view = view_for_plugins(loaded[0])
@@ -183,12 +200,12 @@ class Library:
                         extra.append((r.plugin.key, r.plugin.version, sigs[path], *r.check(view, info)))
                     except Failed as e:  # tried again at the next check
                         self.plugins.trouble[r.plugin.key] = str(e)
-            return path, res, None, extra
+            return path, res, None, extra, why
 
         def save():
             sets = ",".join(f"{c}=:{c}" for c in RESULTS)
             with self.lock, self.db:
-                for path, res, err, extra in batch:
+                for path, res, err, extra, _ in batch:
                     self.db.executemany("INSERT OR REPLACE INTO checks SELECT id,?,?,?,?,? FROM shots WHERE path=?",
                                         [(*e, path) for e in extra])
                     if res == {}:
@@ -197,6 +214,10 @@ class Library:
                         self.db.execute(f"UPDATE shots SET {sets},error=NULL WHERE path=:path", {**res, "path": path})
                     elif path in full:
                         self.db.execute("UPDATE shots SET error=? WHERE path=?", (err, path))
+            self.log([dict(photo=path, **({k: res[k] for k in ("sharp", "fine", "unsure", "shaken", "developed", "contrast", "bright", "srcw", "srch")}
+                                          if res else {}), **why, **(dict(error=err) if err else {}),
+                           **({"extra": {e[0]: [e[3], e[4]] for e in extra}} if extra else {}))
+                      for path, res, err, extra, why in batch])
             batch.clear()
 
         with ThreadPoolExecutor(WORKERS) as pool:

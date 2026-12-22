@@ -162,6 +162,10 @@ or close the app, and check the same folder later to continue.
 In the `data` folder next to the app, along with small copies of your photos for display. If you delete `data`, you lose
 your choices and the **Put back** button. Photos you already moved stay in `_PhotoCull_Removed`.
 
+**A photo was judged wrongly. How can I find out why?**
+Each time it checks photos, the app writes what it measured to `data\check-log.jsonl`. Send that file along if you
+report a problem. It contains the names of your folders and photos, but no pictures. The app never sends it anywhere.
+
 **I closed the app. How do I put photos back?**
 Start it again, choose the same folder and press **Check these photos**. Photos already checked are not checked again.
 Then open **3. Remove** and press **Put back**.
