@@ -1,0 +1,153 @@
+"""Photo Cull: review blurry and duplicate photos in the browser. Runs only on this computer."""
+import argparse
+import json
+import os
+import threading
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qsl, urlsplit
+
+import cv2
+
+import analyze as A
+from library import Library
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+class App:
+    def __init__(self, data):
+        self.data, self.lib, self.worker = data, None, None
+        self.lock = threading.Lock()
+
+    def busy(self):
+        return bool(self.worker and self.worker.is_alive())
+
+    def scan(self, root, exclude):
+        with self.lock:
+            if self.busy():
+                return "A scan is already running."
+            root = root.strip().strip('"')
+            if not os.path.isabs(root) or not os.path.isdir(root):
+                return "That folder can't be opened. Use a full path such as Y:\\Camera Photos."
+            if not self.lib or self.lib.root != os.path.abspath(root):
+                self.lib = Library(root, self.data)
+            self.worker = threading.Thread(target=self.lib.scan, args=(exclude.split(","),), daemon=True)
+            self.worker.start()
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *a):
+        pass
+
+    def send(self, body, kind="application/json", code=200, cache=False):
+        if kind == "application/json":
+            body = json.dumps(body).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "private, max-age=3600" if cache else "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def handle_safely(self, fn):
+        # Only this computer's own page may talk to the app, not other websites open in the browser.
+        port = self.server.server_address[1]
+        if self.headers.get("Host") not in (f"127.0.0.1:{port}", f"localhost:{port}"):
+            return self.send(dict(error="forbidden"), code=403)
+        try:
+            fn()
+        except (ConnectionError, TimeoutError):
+            pass
+        except Exception as e:
+            self.send(dict(error=f"{type(e).__name__}: {e}"), code=500)
+
+    def do_GET(self):
+        self.handle_safely(self.get)
+
+    def do_POST(self):
+        self.handle_safely(self.post)
+
+    def get(self):
+        url = urlsplit(self.path)
+        q, lib = dict(parse_qsl(url.query)), self.server.app.lib
+        p, offset, hide = url.path, int(q.get("offset", 0)), q.get("hide") == "1"
+        if p == "/":
+            with open(os.path.join(HERE, "page.html"), "rb") as f:
+                return self.send(f.read(), "text/html; charset=utf-8")
+        if p == "/api/summary":
+            return self.send(lib.summary() if lib else dict(root=None))
+        if not lib:
+            return self.send(dict(error="Scan a folder first."), code=409)
+        if p == "/api/blurry":
+            return self.send(lib.blurry(float(q["limit"]), offset, hide, q.get("dark") == "1"))
+        if p == "/api/histogram":
+            return self.send(lib.histogram())
+        if p == "/api/duplicates":
+            return self.send(lib.duplicates(offset, hide))
+        if p == "/api/marked":
+            return self.send(lib.marked(offset))
+        if p == "/api/failed":
+            return self.send(lib.failed())
+        if p == "/thumb":
+            data = lib.thumb(int(q["id"]))
+            return self.send(data or b"", "image/jpeg", 200 if data else 404, cache=True)
+        if p == "/full":
+            path = lib.path_of(int(q["id"]))
+            if os.path.splitext(path)[1].lower() in A.JPEG:
+                with open(path, "rb") as f:
+                    return self.send(f.read(), "image/jpeg", cache=True)
+            img = A.load(path)[0]
+            return self.send(cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 95])[1].tobytes(),
+                             "image/jpeg", cache=True)
+        self.send(dict(error="not found"), code=404)
+
+    def post(self):
+        app, lib = self.server.app, self.server.app.lib
+        body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        if self.headers.get("X-Photo-Cull") != "1":  # other sites can't send this header
+            return self.send(dict(error="forbidden"), code=403)
+        data = json.loads(body or b"{}")
+        if self.path == "/api/scan":
+            err = app.scan(data["root"], data.get("exclude", ""))
+            return self.send(dict(error=err) if err else {}, code=400 if err else 200)
+        if not lib:
+            return self.send(dict(error="Scan a folder first."), code=409)
+        if self.path == "/api/stop":
+            lib.stop.set()
+            return self.send({})
+        if self.path == "/api/decide":
+            lib.decide(data)
+            return self.send({})
+        if self.path in ("/api/move", "/api/restore"):
+            with app.lock:
+                if app.busy():
+                    return self.send(dict(error="Wait for the scan to finish or stop it first."), code=409)
+                return self.send(lib.move_marked() if self.path == "/api/move" else lib.restore())
+        self.send(dict(error="not found"), code=404)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--port", type=int, default=8765)
+    ap.add_argument("--data", default=os.path.join(HERE, "data"),
+                    help="where scan results, thumbnails and decisions are kept")
+    ap.add_argument("--no-browser", action="store_true")
+    a = ap.parse_args()
+    server = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
+    server.app = App(a.data)
+    url = f"http://127.0.0.1:{a.port}/"
+    print(f"Photo Cull is running at {url}\nClose this window or press Ctrl+C to stop.", flush=True)
+    if not a.no_browser:
+        webbrowser.open(url)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()

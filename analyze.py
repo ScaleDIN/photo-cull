@@ -1,0 +1,295 @@
+"""Image analysis: decoding, focus score, perceptual hashes, duplicate grouping."""
+import bisect
+import functools
+import hashlib
+import io
+import os
+from datetime import datetime
+
+import cv2
+import exifread
+import numpy as np
+import pillow_heif
+import rawpy
+from PIL import Image, ImageOps
+
+pillow_heif.register_heif_opener()
+cv2.setNumThreads(1)  # parallelism comes from the scanner's worker threads
+Image.MAX_IMAGE_PIXELS = 400_000_000
+
+RAW = {".arw", ".cr2", ".cr3", ".nef", ".raf", ".dng", ".iiq", ".orf", ".rw2", ".pef", ".srw"}
+JPEG = {".jpg", ".jpeg"}
+HEIF = {".heic", ".heif"}
+OTHER = {".png", ".tif", ".tiff", ".webp", ".bmp"}
+IMAGES = RAW | JPEG | HEIF | OTHER
+
+WORK = 1600  # every photo is scored at this long edge, so scores are comparable
+
+
+# ---------- decoding ----------
+
+def _flip(img, flip):
+    code = {3: cv2.ROTATE_180, 5: cv2.ROTATE_90_COUNTERCLOCKWISE, 6: cv2.ROTATE_90_CLOCKWISE}.get(flip)
+    return img if code is None else cv2.rotate(img, code)
+
+
+def _pil_bgr(im):
+    im = ImageOps.exif_transpose(im).convert("RGB")
+    return cv2.cvtColor(np.asarray(im), cv2.COLOR_RGB2BGR)
+
+
+def load(path):
+    """Return (BGR pixels, (sensor width, height), content hash, capture time)."""
+    ext = os.path.splitext(path)[1].lower()
+    if ext in RAW:
+        with rawpy.imread(path) as raw:
+            dims, flip = (raw.sizes.width, raw.sizes.height), raw.sizes.flip
+            img = None
+            try:
+                th = raw.extract_thumb()
+                if th.format == rawpy.ThumbFormat.JPEG:
+                    img = cv2.imdecode(np.frombuffer(th.data, np.uint8),
+                                       cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
+                    if img is not None:
+                        img = _flip(img, flip)
+            except rawpy.LibRawError:
+                pass
+            if img is None or max(img.shape[:2]) < 1000:  # no usable embedded preview
+                img = cv2.cvtColor(raw.postprocess(half_size=True, use_camera_wb=True), cv2.COLOR_RGB2BGR)
+        with open(path, "rb") as f:
+            taken = taken_at(f)
+        return img, dims, _sampled_hash(path), taken
+    with open(path, "rb") as f:
+        data = f.read()
+    digest = hashlib.blake2b(data, digest_size=16).hexdigest()
+    img = None
+    if ext in JPEG:
+        img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+    if img is None:
+        with Image.open(io.BytesIO(data)) as im:
+            img = _pil_bgr(im)
+    return img, (img.shape[1], img.shape[0]), digest, taken_at(io.BytesIO(data))
+
+
+def _sampled_hash(path, block=1 << 17):
+    """RAW files are huge: hash the size plus five blocks instead of every byte."""
+    size = os.path.getsize(path)
+    h = hashlib.blake2b(str(size).encode(), digest_size=16)
+    with open(path, "rb") as f:
+        for i in range(5):
+            f.seek(max(0, (size - block) * i // 4))
+            h.update(f.read(block))
+    return "s" + h.hexdigest()
+
+
+def taken_at(f):
+    """EXIF capture time as epoch seconds (camera local time), or None."""
+    try:
+        tags = exifread.process_file(f, details=False)
+        t = str(tags.get("EXIF DateTimeOriginal") or "")[:19]
+        return (datetime.strptime(t, "%Y:%m:%d %H:%M:%S") - datetime(1970, 1, 1)).total_seconds()
+    except Exception:
+        return None
+
+
+def fit(img, edge):
+    s = edge / max(img.shape[:2])
+    if s >= 1:
+        return img
+    return cv2.resize(img, None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
+
+
+# ---------- focus ----------
+
+def _tile_scores(gray, rows, cols):
+    """Edge steepness per tile, 0-100, or -1 where a tile has no usable edges.
+
+    At each edge, slope divided by the local light/dark difference is about 1/(edge width).
+    That makes it independent of contrast. Edges are split into four directions and
+    the softest direction counts, because motion blur leaves edges parallel to it sharp.
+    """
+    g = cv2.GaussianBlur(gray, (0, 0), 0.7).astype(np.float32)
+    gx = cv2.Sobel(g, cv2.CV_32F, 1, 0, scale=1 / 8)
+    gy = cv2.Sobel(g, cv2.CV_32F, 0, 1, scale=1 / 8)
+    mag = cv2.magnitude(gx, gy)
+    k = np.ones((9, 9), np.uint8)
+    span = cv2.dilate(g, k) - cv2.erode(g, k)
+    # The steepest slope in a 9x9 window is at least span / diagonal (0.088). Anything lower
+    # is smooth surface next to an edge, not an edge itself.
+    ridge = (span > 30) & (mag > 0.08 * span) & (mag >= cv2.dilate(mag, np.ones((3, 3), np.uint8)))
+    y, x = np.nonzero(ridge)
+    out = np.full(rows * cols, -1.0)
+    if len(y) == 0:
+        return out
+    ratio = mag[y, x] / span[y, x] * 200
+    ang = np.degrees(np.arctan2(gy[y, x], gx[y, x])) % 180
+    direction = (((ang + 22.5) // 45) % 4).astype(int)
+    h, w = gray.shape
+    key = ((y * rows // h) * cols + x * cols // w) * 4 + direction
+    order = np.argsort(key, kind="stable")
+    key, ratio = key[order], ratio[order]
+    starts = np.r_[0, np.nonzero(np.diff(key))[0] + 1, len(key)]
+    for a, b in zip(starts[:-1], starts[1:]):
+        if b - a >= 12:
+            t = key[a] // 4
+            v = float(np.percentile(ratio[a:b], 75))
+            out[t] = v if out[t] < 0 else min(out[t], v)
+    return out
+
+
+MAX_LIFT = 8  # about 6 stops, since pixel values are gamma-encoded
+
+
+def focus(gray_full):
+    """(score at WORK size, score of the best areas at full resolution, too dark to judge).
+
+    Only the sharpest few tiles count, so a sharp subject on a soft background passes.
+    Underexposed photos (say, shot for ISO invariance) are brightened before scoring.
+    """
+    white = float(np.percentile(fit(gray_full, 400), 99))
+    lift = 1.0 if white >= 150 else 200 / max(white, 1)
+    if lift > 1:
+        gray_full = gray_full.astype(np.float32) * min(lift, MAX_LIFT)
+    rows, cols = (8, 12) if gray_full.shape[1] >= gray_full.shape[0] else (12, 8)
+    tiles = _tile_scores(fit(gray_full, WORK), rows, cols)
+    best = [t for t in np.argsort(-tiles)[:5] if tiles[t] >= 0]
+    if not best:
+        return 0.0, 0.0, lift > 1
+    score = float(sum(tiles[t] for t in best)) / 5  # fewer than 5 usable tiles lowers it
+    h, w = gray_full.shape
+    fine = []
+    for t in best:
+        r, c = divmod(int(t), cols)
+        crop = gray_full[r * h // rows:(r + 1) * h // rows, c * w // cols:(c + 1) * w // cols]
+        fine.append(max(0.0, _tile_scores(crop, 1, 1)[0]))
+    return min(100.0, score), min(100.0, sum(fine) / 5), lift > MAX_LIFT or (lift > 1 and len(best) < 5)
+
+
+# ---------- similarity ----------
+
+def hashes(gray):
+    """(64-bit pHash, 256-bit dHash)."""
+    small = cv2.resize(gray, (32, 32), interpolation=cv2.INTER_AREA).astype(np.float32)
+    d = cv2.dct(small)[:8, :8].ravel()
+    p = np.packbits(d > np.median(d[1:])).tobytes()
+    s = cv2.resize(gray, (17, 16), interpolation=cv2.INTER_AREA).astype(np.int16)
+    return p, np.packbits(s[:, 1:] > s[:, :-1]).tobytes()
+
+
+def analyze(path):
+    img, dims, digest, taken = load(path)
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    sharp, fine, dark = focus(gray)
+    p, d = hashes(fit(gray, WORK))
+    ok, thumb = cv2.imencode(".jpg", fit(img, 360), [cv2.IMWRITE_JPEG_QUALITY, 75])
+    return dict(sharp=sharp, fine=fine, srcw=img.shape[1], srch=img.shape[0], w=dims[0], h=dims[1],
+                phash=p, dhash=d, contrast=float(gray.std()), bright=float(gray.mean()), dark=int(dark), chash=digest,
+                taken=taken, thumb=thumb.tobytes())
+
+
+def _compatible(a, b, max_gap):
+    # A lone RAW and a lone JPG of one shot (often kept in separate folders) are not duplicates.
+    if (a["kind"], b["kind"]) in (("raw", "img"), ("img", "raw")):
+        return False
+    if a["chash"] == b["chash"]:
+        return True
+    if min(a["contrast"], b["contrast"]) < 8:  # near-blank frames all look alike
+        return False
+    if a["taken"] is not None and b["taken"] is not None and abs(a["taken"] - b["taken"]) > max_gap:
+        return False
+    return True
+
+
+def mixed_exposure(members):
+    """Same view at clearly different brightness (about a stop or more): maybe a bracket."""
+    b = [m["bright"] for m in members]
+    return max(b) > 1.3 * min(b) and max(b) - min(b) > 8
+
+
+def comparable_sharpness(s):
+    """A small copy packs the same blur into fewer pixels; scale so that it doesn't win."""
+    return s["sharp"] * min(1.0, max(s["srcw"], s["srch"]) / WORK)
+
+
+def pick_best(members):
+    """Sharpest wins. Within 5% is a tie: prefer more pixels, then the bigger file."""
+    pool = [m for m in members if m["kind"] != "img"] or members  # never trade a RAW for a JPG
+    same = len({tuple(sorted((m["srcw"], m["srch"]))) for m in pool}) == 1
+    val = (lambda m: m["fine"]) if same else comparable_sharpness
+    top = max(val(m) for m in pool)
+    return max((m for m in pool if val(m) >= top * 0.95),
+               key=lambda m: (m["kind"] == "both", m["w"] * m["h"], m["size"], -len(m["path"]), m["path"]))
+
+
+BURST_SECONDS = 10
+BURST_MATCH = 0.7  # measured: burst frames mostly 0.7-0.99, unrelated photos under 0.3
+
+
+def burst_view(thumb):
+    """Small, evenly lit version of a thumbnail for comparing burst frames."""
+    g = cv2.imdecode(np.frombuffer(thumb, np.uint8), cv2.IMREAD_REDUCED_GRAYSCALE_2)
+    s = 128 / max(g.shape)
+    g = cv2.resize(g, None, fx=s, fy=s, interpolation=cv2.INTER_AREA).astype(np.float32)
+    return g - cv2.GaussianBlur(g, (0, 0), 12)
+
+
+def aligned_match(a, b):
+    """Correlation after sliding one frame over the other, so small reframing doesn't matter."""
+    if a.shape != b.shape:
+        return 0.0
+    h, w = a.shape
+    (dx, dy), _ = cv2.phaseCorrelate(a, b, cv2.createHanningWindow((w, h), cv2.CV_32F))
+    dx, dy = round(dx), round(dy)
+    if abs(dx) > w * .25 or abs(dy) > h * .25:
+        return 0.0
+    a = a[max(0, -dy):h - max(0, dy), max(0, -dx):w - max(0, dx)]
+    b = b[max(0, dy):h - max(0, -dy), max(0, dx):w - max(0, -dx)]
+    a, b = cv2.GaussianBlur(a, (0, 0), 1), cv2.GaussianBlur(b, (0, 0), 1)
+    a, b = a - a.mean(), b - b.mean()
+    return float((a * b).sum() / (np.sqrt((a * a).sum() * (b * b).sum()) + 1e-6))
+
+
+def group(shots, thumb_of=None, max_gap=600, p_max=8, d_max=44):
+    """Group look-alikes. Every member directly resembles its group's leader, so long
+    sequences can't chain into one group whose ends have nothing in common."""
+    shots = sorted(shots, key=comparable_sharpness, reverse=True)
+    n = len(shots)
+    if n < 2:
+        return []
+    P = np.frombuffer(b"".join(s["phash"] for s in shots), np.uint64)
+    D = np.frombuffer(b"".join(s["dhash"] for s in shots), np.uint64).reshape(n, 4)
+    near = {}
+    for a in range(0, n, 1024):
+        dist = np.bitwise_count(P[a:a + 1024, None] ^ P[None, a:])
+        i, j = np.nonzero(dist <= p_max)
+        i, j = i + a, j + a
+        keep = j > i
+        i, j = i[keep], j[keep]
+        keep = np.bitwise_count(D[i] ^ D[j]).sum(1) <= d_max
+        for x, y in zip(i[keep].tolist(), j[keep].tolist()):
+            near.setdefault(x, []).append(y)
+    timed = sorted((s["taken"], i) for i, s in enumerate(shots) if s["taken"] is not None)
+    spot = {i: k for k, (_, i) in enumerate(timed)}
+    small = functools.lru_cache(4000)(lambda i: burst_view(thumb_of(shots[i]["id"])))
+
+    def burst_mates(i):
+        if thumb_of is None or i not in spot:
+            return
+        k, t = spot[i], shots[i]["taken"]
+        lo = max(k - 60, bisect.bisect_left(timed, (t - BURST_SECONDS,)))
+        for when, j in timed[lo:k + 61]:
+            if when > t + BURST_SECONDS:
+                break
+            if j != i and j not in used and aligned_match(small(i), small(j)) >= BURST_MATCH:
+                yield j
+
+    used, groups = set(), []
+    for i in range(n):
+        if i in used:
+            continue
+        mates = [j for j in dict.fromkeys([*near.get(i, ()), *burst_mates(i)])
+                 if j not in used and _compatible(shots[i], shots[j], max_gap)]
+        if mates:
+            used.update(mates, [i])
+            groups.append([shots[i]] + [shots[j] for j in mates])
+    return groups

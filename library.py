@@ -1,0 +1,347 @@
+"""Scanning, saved results and decisions, and moving rejected photos (with undo)."""
+import fnmatch
+import hashlib
+import json
+import os
+import sqlite3
+import threading
+import time
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+
+import analyze as A
+
+REMOVED = "_PhotoCull_Removed"
+SKIP = {"@eadir", "#recycle", "#snapshot", "$recycle.bin", "system volume information", REMOVED.lower()}
+COMPANIONS = {".xmp", ".aae", ".mov", ".mp4"}  # sidecars and Live Photo clips follow their photo
+WORKERS = 8
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS shots(
+  id INTEGER PRIMARY KEY, path TEXT UNIQUE, files TEXT, kind TEXT, sig TEXT, size INT, seen INT,
+  sharp REAL, fine REAL, srcw INT, srch INT, w INT, h INT, phash BLOB, dhash BLOB, contrast REAL, bright REAL, dark INT,
+  chash TEXT, taken REAL, thumb BLOB, error TEXT, decision TEXT, removed INT DEFAULT 0);
+CREATE TABLE IF NOT EXISTS moves(
+  id INTEGER PRIMARY KEY, shot INT, src TEXT, dst TEXT, at REAL, state TEXT);
+"""
+FIELDS = "id,path,files,kind,size,sharp,fine,srcw,srch,w,h,phash,dhash,contrast,bright,chash,taken,decision"
+RESULTS = ("sharp", "fine", "srcw", "srch", "w", "h", "phash", "dhash", "contrast", "bright", "dark", "chash", "taken", "thumb")
+
+
+def bundle(folder, entries):
+    """Turn one folder's files into shots: RAW + JPG + sidecars sharing a name are one photo."""
+    by_stem = {}
+    for name, size, mtime in entries:
+        stem, ext = os.path.splitext(name)
+        by_stem.setdefault(stem.lower(), []).append((name, ext.lower(), size, mtime))
+    shots = []
+    for stem, files in by_stem.items():
+        camera = [f for f in files if f[1] in A.RAW | A.JPEG | A.HEIF]
+        for f in files:
+            if f[1] in A.OTHER:  # PNG/TIFF may be a finished edit: always its own photo
+                shots.append((folder, "img", [f]))
+        if not camera:
+            continue
+        raws = [f for f in camera if f[1] in A.RAW]
+        pics = [f for f in camera if f[1] not in A.RAW]
+        extra = [f for f in files if f[1] in COMPANIONS]
+        for f in camera:  # darktable style: photo.arw.xmp
+            extra += [g for g in by_stem.get(f[0].lower(), ()) if g[1] == ".xmp"]
+        kind = "both" if raws and pics else "raw" if raws else "img"
+        shots.append((folder, kind, pics + raws + extra))
+    return shots
+
+
+class Library:
+    def __init__(self, root, data_dir):
+        self.root = os.path.abspath(root)
+        os.makedirs(data_dir, exist_ok=True)
+        name = hashlib.sha1(os.path.normcase(self.root).encode()).hexdigest()[:12]
+        self.db = sqlite3.connect(os.path.join(data_dir, name + ".sqlite"), check_same_thread=False)
+        self.db.row_factory = sqlite3.Row
+        self.db.executescript("PRAGMA journal_mode=WAL;" + SCHEMA)
+        self.lock = threading.RLock()
+        self.stop = threading.Event()
+        self.status = dict(phase="idle", found=0, total=0, done=0, errors=0, unreadable=[], message="", eta=None)
+        self.groups = []
+        self.stamp = 0
+
+    # ---------- scan ----------
+
+    def walk(self, exclude):
+        found, bad = [], []
+
+        def visit(folder):
+            dirs, files = [], []
+            with os.scandir(folder) as it:
+                for e in it:
+                    if e.is_dir(follow_symlinks=False):
+                        low = e.name.lower()
+                        if low not in SKIP and not any(fnmatch.fnmatch(low, p) for p in exclude):
+                            dirs.append(e.path)
+                    elif os.path.splitext(e.name)[1].lower() in A.IMAGES | COMPANIONS and not e.name.startswith("._"):
+                        st = e.stat()
+                        files.append((e.name, st.st_size, st.st_mtime))
+            return dirs, bundle(folder, files)
+
+        with ThreadPoolExecutor(WORKERS * 2) as pool:
+            pending = {pool.submit(visit, self.root): self.root}
+            while pending:
+                finished, _ = wait(pending, return_when=FIRST_COMPLETED)
+                for fut in finished:
+                    folder = pending.pop(fut)
+                    try:
+                        dirs, shots = fut.result()
+                    except OSError:
+                        bad.append(folder)
+                        continue
+                    found += shots
+                    self.status["found"] = len(found)
+                    if not self.stop.is_set():
+                        pending.update({pool.submit(visit, d): d for d in dirs})
+        return found, bad
+
+    def scan(self, exclude=()):
+        self.stop.clear()
+        self.status.update(phase="listing", found=0, total=0, done=0, errors=0, unreadable=[], message="", eta=None)
+        try:
+            self._scan([p.strip().lower() for p in exclude if p.strip()])
+        except Exception as e:
+            self.status.update(phase="idle", message=f"Scan failed: {e}")
+
+    def _scan(self, exclude):
+        found, bad = self.walk(exclude)
+        self.status["unreadable"] = bad[:20]
+        if self.stop.is_set():
+            self.status.update(phase="idle", message="Stopped while listing files.")
+            return
+        todo = []
+        with self.lock, self.db:
+            old = {r["path"]: r for r in self.db.execute("SELECT id,path,sig,sharp,error FROM shots")}
+            self.db.execute("UPDATE shots SET seen=0")
+            for folder, kind, files in found:
+                path = os.path.join(folder, files[0][0])
+                sig = f"{files[0][2]}:{files[0][3]:.0f}"
+                listing = json.dumps([[f[0], f[2], round(f[3])] for f in files])
+                size = sum(f[2] for f in files)
+                was = old.get(path)
+                if was and was["sig"] == sig:
+                    self.db.execute("UPDATE shots SET seen=1,removed=0,files=?,kind=?,size=? WHERE id=?",
+                                    (listing, kind, size, was["id"]))
+                    if was["sharp"] is None:
+                        todo.append(path)
+                else:
+                    self.db.execute(
+                        "INSERT INTO shots(path,files,kind,sig,size,seen) VALUES(?,?,?,?,?,1) "
+                        "ON CONFLICT(path) DO UPDATE SET files=excluded.files,kind=excluded.kind,sig=excluded.sig,"
+                        "size=excluded.size,seen=1,removed=0,sharp=NULL,error=NULL,decision=NULL",
+                        (path, listing, kind, sig, size))
+                    todo.append(path)
+        self.status.update(phase="analyzing", total=len(todo))
+        start = time.time()
+        todo_iter, batch = iter(todo), []
+
+        def work(path):
+            try:
+                return path, A.analyze(path), None
+            except Exception as e:
+                return path, None, f"{type(e).__name__}: {e}"
+
+        def save():
+            sets = ",".join(f"{c}=:{c}" for c in RESULTS)
+            with self.lock, self.db:
+                for path, res, err in batch:
+                    if res:
+                        self.db.execute(f"UPDATE shots SET {sets},error=NULL WHERE path=:path", {**res, "path": path})
+                    else:
+                        self.db.execute("UPDATE shots SET error=? WHERE path=?", (err, path))
+            batch.clear()
+
+        with ThreadPoolExecutor(WORKERS) as pool:
+            pending = set()
+            while True:
+                while len(pending) < WORKERS * 2 and not self.stop.is_set():
+                    path = next(todo_iter, None)
+                    if path is None:
+                        break
+                    pending.add(pool.submit(work, path))
+                if not pending:
+                    break
+                finished, pending = wait(pending, return_when=FIRST_COMPLETED)
+                for fut in finished:
+                    batch.append(fut.result())
+                    self.status["done"] += 1
+                    self.status["errors"] += batch[-1][2] is not None
+                done = self.status["done"]
+                self.status["eta"] = (time.time() - start) / done * (len(todo) - done)
+                if len(batch) >= 50:
+                    save()
+        save()
+        self.status["phase"] = "grouping"
+        self.regroup()
+        self.status.update(phase="idle", eta=None, message="Stopped. Scan again to continue from here."
+                           if self.stop.is_set() else "Scan complete.")
+
+    def regroup(self):
+        with self.lock:
+            rows = [dict(r) for r in self.db.execute(
+                f"SELECT {FIELDS} FROM shots WHERE seen=1 AND removed=0 AND sharp IS NOT NULL")]
+        self.groups = [[m["id"] for m in g] for g in A.group(rows, self.thumb)]
+        self.stamp += 1
+
+    # ---------- queries ----------
+
+    def _rows(self, where, args=()):
+        with self.lock:
+            return [dict(r) for r in self.db.execute(
+                f"SELECT {FIELDS} FROM shots WHERE seen=1 AND removed=0 AND sharp IS NOT NULL AND {where}", args)]
+
+    def public(self, s):
+        return dict(id=s["id"], name=os.path.basename(s["path"]),
+                    folder=os.path.relpath(os.path.dirname(s["path"]), self.root),
+                    files=[f[0] for f in json.loads(s["files"])], size=s["size"], w=s["w"], h=s["h"],
+                    sharp=round(s["sharp"], 1), fine=round(s["fine"], 1), taken=s["taken"], decision=s["decision"])
+
+    def summary(self):
+        with self.lock:
+            r = dict(self.db.execute(
+                "SELECT COUNT(sharp) photos, SUM(dark) dark, SUM(decision='remove') marked, SUM(error IS NOT NULL) failed, "
+                "SUM(CASE WHEN decision='remove' THEN size ELSE 0 END) bytes "
+                "FROM shots WHERE seen=1 AND removed=0").fetchone())
+            r["moved"] = self.db.execute("SELECT COUNT(DISTINCT shot) FROM moves WHERE state='moved'").fetchone()[0]
+        return {**{k: v or 0 for k, v in r.items()}, "groups": len(self.groups), "stamp": self.stamp,
+                "root": self.root, "removed_dir": os.path.join(self.root, REMOVED), "status": self.status}
+
+    def histogram(self):
+        with self.lock:
+            rows = self.db.execute("SELECT MIN(99,CAST(sharp AS INT)) b, COUNT(*) n FROM shots "
+                                   "WHERE seen=1 AND removed=0 AND sharp IS NOT NULL AND dark=0 GROUP BY b").fetchall()
+        out = [0] * 100
+        for r in rows:
+            out[r["b"]] = r["n"]
+        return out
+
+    def blurry(self, limit, offset, hide_decided, dark=False):
+        extra = " AND decision IS NULL" if hide_decided else ""
+        which = "dark=1 AND 101>?" if dark else "dark=0 AND sharp<?"
+        rows = self._rows(f"{which}{extra} ORDER BY sharp,id LIMIT 60 OFFSET ?", (limit, offset))
+        return [self.public(s) for s in rows]
+
+    def duplicates(self, offset, hide_decided):
+        """Groups still worth reviewing; photos already rejected as blurry drop out."""
+        live = {s["id"]: s for s in self._rows("1")}
+        out = []
+        for n, ids in enumerate(self.groups):
+            members = [live[i] for i in ids if i in live]
+            if hide_decided:
+                members = [m for m in members if m["decision"] != "remove"]
+                if len(members) < 2 or all(m["decision"] for m in members):
+                    continue
+            if len(members) < 2:
+                continue
+            out.append((n, members))
+        page = []
+        for n, members in out[offset:offset + 20]:
+            best = A.pick_best(members)
+            members.sort(key=lambda m: (m is not best, -A.comparable_sharpness(m)))
+            same = len({tuple(sorted((m["srcw"], m["srch"]))) for m in members}) == 1
+            page.append(dict(key=n, best=best["id"], identical=len({m["chash"] for m in members}) == 1,
+                             mixed=A.mixed_exposure(members), same_size=same, items=[self.public(m) for m in members]))
+        return dict(total=len(out), groups=page)
+
+    def marked(self, offset):
+        live = {s["id"]: s["decision"] for s in self._rows("1")}
+        wiped = sum(1 for g in self.groups
+                    if len([i for i in g if i in live]) > 1 and all(live.get(i, "remove") == "remove" for i in g))
+        rows = self._rows("decision='remove' ORDER BY path LIMIT 60 OFFSET ?", (offset,))
+        return dict(items=[self.public(s) for s in rows], wiped=wiped)
+
+    def failed(self):
+        with self.lock:
+            return [dict(r) for r in self.db.execute(
+                "SELECT path,error FROM shots WHERE seen=1 AND removed=0 AND error IS NOT NULL ORDER BY path LIMIT 500")]
+
+    def decide(self, changes):
+        with self.lock, self.db:
+            self.db.executemany("UPDATE shots SET decision=? WHERE id=?",
+                                [(d if d in ("keep", "remove") else None, int(i)) for i, d in changes.items()])
+
+    def thumb(self, sid):
+        with self.lock:
+            r = self.db.execute("SELECT thumb FROM shots WHERE id=?", (sid,)).fetchone()
+        return r and r["thumb"]
+
+    def path_of(self, sid):
+        with self.lock:
+            r = self.db.execute("SELECT path FROM shots WHERE id=?", (sid,)).fetchone()
+        return r and r["path"]
+
+    # ---------- moving ----------
+
+    def move_marked(self):
+        """Rename rejected photos into REMOVED on the same share. Never deletes or overwrites."""
+        moved, problems = 0, []
+        for s in self._rows("decision='remove'"):
+            folder, files = os.path.dirname(s["path"]), json.loads(s["files"])
+            target = os.path.join(self.root, REMOVED, os.path.relpath(folder, self.root))
+            done = []
+            try:
+                for name, size, mtime in files:
+                    st = os.stat(os.path.join(folder, name))
+                    if st.st_size != size or abs(st.st_mtime - mtime) > 2:
+                        raise OSError(f"{name} changed since the scan")
+                os.makedirs(target, exist_ok=True)
+                for name, _, _ in files:
+                    src, dst = os.path.join(folder, name), self._free(os.path.join(target, name))
+                    with self.lock, self.db:  # written down before the file moves
+                        mid = self.db.execute("INSERT INTO moves(shot,src,dst,at,state) VALUES(?,?,?,?,'moved')",
+                                              (s["id"], src, dst, time.time())).lastrowid
+                    done.append((mid, src, dst, False))
+                    os.rename(src, dst)
+                    done[-1] = (mid, src, dst, True)
+                with self.lock, self.db:
+                    self.db.execute("UPDATE shots SET removed=1 WHERE id=?", (s["id"],))
+                moved += 1
+            except OSError as e:
+                for mid, src, dst, renamed in reversed(done):  # keep RAW+JPG together
+                    try:
+                        if renamed:
+                            os.rename(dst, src)
+                        with self.lock, self.db:
+                            self.db.execute("DELETE FROM moves WHERE id=?", (mid,))
+                    except OSError:
+                        pass
+                problems.append(f"{s['path']}: {e}")
+        return dict(moved=moved, problems=problems)
+
+    @staticmethod
+    def _free(path):
+        stem, ext = os.path.splitext(path)
+        n = 1
+        while os.path.exists(path):
+            path = f"{stem} ({n}){ext}"
+            n += 1
+        return path
+
+    def restore(self):
+        """Put every moved photo back where it came from."""
+        with self.lock:
+            rows = [dict(r) for r in self.db.execute("SELECT * FROM moves WHERE state='moved' ORDER BY id DESC")]
+        problems, bad, shots = [], set(), set()
+        for m in rows:
+            shots.add(m["shot"])
+            try:
+                if os.path.exists(m["dst"]):
+                    if os.path.exists(m["src"]):
+                        raise OSError("a file with that name is there again")
+                    os.makedirs(os.path.dirname(m["src"]), exist_ok=True)
+                    os.rename(m["dst"], m["src"])
+                elif not os.path.exists(m["src"]):
+                    raise OSError("no longer in the removed folder")
+                with self.lock, self.db:
+                    self.db.execute("UPDATE moves SET state='restored' WHERE id=?", (m["id"],))
+            except OSError as e:
+                bad.add(m["shot"])
+                problems.append(f"{m['src']}: {e}")
+        with self.lock, self.db:
+            self.db.executemany("UPDATE shots SET removed=0,decision=NULL WHERE id=?", [(i,) for i in shots - bad])
+        return dict(restored=len(shots - bad), problems=problems)

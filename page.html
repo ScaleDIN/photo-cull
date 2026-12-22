@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Photo Cull</title>
+<style>
+:root{color-scheme:dark;--bg:#1b1c1e;--panel:#26282b;--line:#3a3d41;--text:#eceae6;--dim:#a3a39e;--keep:#7cc08a;--remove:#ee8a6d;--accent:#e6c36a}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.45 "Segoe UI",system-ui,sans-serif}
+[hidden]{display:none!important}
+button,input{font:inherit;color:inherit}
+button{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:6px 12px;cursor:pointer}
+button:hover{border-color:var(--dim)}
+button:disabled{opacity:.45;cursor:default}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.primary{background:var(--accent);border-color:var(--accent);color:#211c0e;font-weight:600}
+input[type=text]{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:7px 10px;width:100%}
+input[type=range],input[type=checkbox]{accent-color:var(--accent)}
+header{position:sticky;top:0;z-index:5;background:var(--bg);border-bottom:1px solid var(--line);padding:10px 20px;display:flex;flex-wrap:wrap;gap:8px 24px;align-items:center}
+h1{font-size:17px;margin:0}
+nav{display:flex;flex-wrap:wrap;gap:4px}
+nav button{background:none;border-color:transparent;color:var(--dim)}
+nav button[aria-current=true]{color:var(--text);background:var(--panel);border-color:var(--line)}
+#state{margin-left:auto;color:var(--dim);font-size:13px}
+main{padding:20px;max-width:1700px;margin:auto}
+.bar{display:flex;flex-wrap:wrap;gap:12px 20px;align-items:center;margin-bottom:18px}
+.bar p,.note{margin:0;color:var(--dim);max-width:75ch}
+.setup{max-width:640px;display:grid;gap:16px}
+.setup label{display:grid;gap:5px}
+.setup h2{margin:0;font-size:20px}
+progress{width:100%;accent-color:var(--accent)}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:14px}
+.card{background:var(--panel);border:2px solid var(--line);border-radius:8px;overflow:hidden;min-width:0}
+.card.keep{border-color:var(--keep)}
+.card.remove{border-color:var(--remove)}
+.card.remove img{opacity:.4}
+.pic{display:block;width:100%;padding:0;border:0;border-radius:0;background:#111;height:180px}
+.pic img{width:100%;height:100%;object-fit:contain;display:block}
+.info{padding:8px 10px 10px;font-size:13px}
+.name{font-weight:600;overflow-wrap:anywhere}
+.dim{color:var(--dim);overflow-wrap:anywhere}
+.best{color:var(--accent);font-weight:600}
+.choice{display:flex;gap:6px;margin-top:8px}
+.choice button{flex:1;padding:4px}
+.choice [aria-pressed=true][data-d=keep]{background:var(--keep);border-color:var(--keep);color:#10240f}
+.choice [aria-pressed=true][data-d=remove]{background:var(--remove);border-color:var(--remove);color:#30100a}
+.group{border-top:1px solid var(--line);padding:16px 0 22px}
+.group .bar{margin-bottom:12px}
+#hist{display:flex;align-items:flex-end;height:44px;width:300px;gap:1px}
+#hist i{flex:1;background:var(--line)}
+#hist i.in{background:var(--remove)}
+#limit{width:300px;margin:0;display:block}
+#more{display:block;margin:24px auto}
+#view{position:fixed;inset:0;z-index:10;background:#0e0f10;display:flex;flex-direction:column}
+#stage{flex:1;overflow:hidden;position:relative;cursor:zoom-in;touch-action:none}
+#stage.zoom{cursor:grab}
+#stage img{position:absolute;transform-origin:0 0;max-width:none}
+#view footer{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;padding:10px 16px;background:var(--bg);border-top:1px solid var(--line)}
+#cap{flex:1;min-width:220px;font-size:13px}
+#view.keep footer{border-top:3px solid var(--keep)}
+#view.remove footer{border-top:3px solid var(--remove)}
+#wait{position:absolute;top:12px;left:16px;color:var(--dim);z-index:1}
+ul{padding-left:18px}
+</style>
+</head>
+<body>
+<header>
+  <h1>Photo Cull</h1>
+  <nav id="tabs">
+    <button data-tab="setup">Folder</button>
+    <button data-tab="blurry">1. Out of focus</button>
+    <button data-tab="dups">2. Duplicates</button>
+    <button data-tab="marked">3. Remove</button>
+  </nav>
+  <span id="state" role="status"></span>
+</header>
+<main id="main"></main>
+<div id="view" hidden role="dialog" aria-label="Photo viewer">
+  <div id="stage"><span id="wait">Loading full size…</span><img id="big" alt="" draggable="false"></div>
+  <footer>
+    <div id="cap"></div>
+    <button id="prev">← Previous</button><button id="next">Next →</button>
+    <button id="z">100% (Z)</button><button id="k">Keep (K)</button><button id="r">Remove (R)</button><button id="x">Close (Esc)</button>
+  </footer>
+</div>
+<script>
+const $=s=>document.querySelector(s), main=$('#main');
+let tab='setup', sum={}, limit=+(localStorage.limit||45), hide=true, dark=false, offset=0, seq=0, shown=[], timer;
+const known=new Map(), cards=new Map();
+
+function el(tag,props={},...kids){
+  const e=document.createElement(tag);
+  for(const [k,v] of Object.entries(props)){
+    if(k==='data') Object.assign(e.dataset,v); else if(k.startsWith('aria')) e.setAttribute(k.replace('aria','aria-').toLowerCase(),v); else e[k]=v;
+  }
+  e.append(...kids.filter(k=>k!=null)); return e;
+}
+async function get(u){const r=await fetch(u), j=await r.json(); if(!r.ok) throw Error(j.error); return j}
+async function post(u,b){const r=await fetch(u,{method:'POST',headers:{'X-Photo-Cull':'1'},body:JSON.stringify(b||{})}), j=await r.json(); if(!r.ok) throw Error(j.error); return j}
+const num=n=>n.toLocaleString();
+const bytes=b=>b>=1e9?(b/1e9).toFixed(1)+' GB':b>=1e6?(b/1e6).toFixed(1)+' MB':Math.round(b/1e3)+' KB';
+const plural=(n,w)=>num(n)+' '+w+(n===1?'':'s');
+const span=s=>s==null?'':s<90?'under 2 min left':s<5400?Math.round(s/60)+' min left':(s/3600).toFixed(1)+' h left';
+const when=t=>t==null?'':new Date(t*1000).toLocaleString(undefined,{timeZone:'UTC',dateStyle:'medium',timeStyle:'medium'});
+
+async function refresh(){
+  clearTimeout(timer);
+  try{
+    const before=sum.stamp, ph=sum.status?.phase;
+    sum=await get('/api/summary');
+    const st=sum.status;
+    if(!sum.root) $('#state').textContent='No folder scanned yet';
+    else if(st.phase==='idle') $('#state').textContent=plural(sum.photos,'photo')+' checked, '+num(sum.marked)+' marked ('+bytes(sum.bytes)+')';
+    else $('#state').textContent=st.phase==='listing'?'Listing files: '+num(st.found):st.phase==='grouping'?'Finding duplicates…':'Checking '+num(st.done)+' of '+num(st.total)+' '+span(st.eta);
+    if(tab==='setup') paintProgress();
+    if(ph&&ph!=='idle'&&st?.phase==='idle'&&before!==sum.stamp&&tab!=='setup') open(tab);
+  }catch(e){$('#state').textContent='Photo Cull has stopped. Start it again to continue.'}
+  timer=setTimeout(refresh,sum.status&&sum.status.phase!=='idle'?1000:5000);
+}
+
+async function decide(changes){
+  const prev={};
+  const paint=c=>{for(const [id,d] of Object.entries(c)){const s=known.get(+id); if(s){s.decision=d; mark(s)}}};
+  for(const id in changes) prev[id]=known.get(+id)?.decision??null;
+  paint(changes);
+  try{await post('/api/decide',changes)}catch(e){paint(prev); alert('That choice was not saved: '+e.message)}
+  refresh();
+}
+function mark(s){
+  const c=cards.get(s.id);
+  if(c){c.className='card '+(s.decision||''); c.querySelectorAll('.choice button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.d===s.decision))}
+  if(!$('#view').hidden&&shown[at]===s.id) $('#view').className=s.decision||'';
+}
+function card(s,opt={}){
+  known.set(s.id,s);
+  const extra=s.files.slice(1).map(f=>f.split('.').pop().toUpperCase()).join(', ');
+  const btn=(d,label)=>el('button',{textContent:label,data:{d},onclick:()=>decide({[s.id]:s.decision===d?null:d})});
+  const c=el('article',{},
+    el('button',{className:'pic',ariaLabel:'Open '+s.name,onclick:()=>view(s.id,opt.scope)},el('img',{src:'/thumb?id='+s.id,loading:'lazy',alt:''})),
+    el('div',{className:'info'},
+      opt.best?el('div',{className:'best',textContent:opt.best}):null,
+      el('div',{className:'name',textContent:s.name+(extra?' + '+extra:'')}),
+      el('div',{className:'dim',textContent:s.folder}),
+      el('div',{className:'dim',textContent:`${s.w}×${s.h}, ${bytes(s.size)}`}),
+      s.taken!=null?el('div',{className:'dim',textContent:when(s.taken)}):null,
+      el('div',{textContent:'Sharpness '+s.sharp+(opt.fine?', fine detail '+s.fine:'')}),
+      el('div',{className:'choice'},btn('keep','Keep'),btn('remove','Remove'))));
+  cards.set(s.id,c); mark(s); return c;
+}
+
+function open(t){
+  if(t!==tab) dark=false;
+  tab=t; offset=0; shown=[]; cards.clear(); known.clear(); main.replaceChildren(); seq++;
+  document.querySelectorAll('#tabs button').forEach(b=>b.setAttribute('aria-current',b.dataset.tab===t));
+  if(t!=='setup'&&!sum.root){main.append(el('p',{className:'note',textContent:'Choose a folder and scan it first.'}));return}
+  ({setup,blurry,dups,marked})[t]().catch(e=>main.append(el('p',{textContent:e.message})));
+}
+function hideBox(label){
+  const i=el('input',{type:'checkbox',checked:hide,onchange:()=>{hide=i.checked;open(tab)}});
+  return el('label',{},i,' '+label);
+}
+function moreButton(fn){
+  $('#more')?.remove();
+  const b=el('button',{id:'more',textContent:'Show more',onclick:async()=>{b.disabled=true;try{await fn()}catch(e){b.disabled=false;alert(e.message)}}});
+  main.append(b);
+}
+// With reviewed photos hidden, choices made on this page shift what the server lists next.
+const reviewed=ids=>hide?ids.filter(i=>known.get(i)?.decision).length:0;
+
+async function setup(){
+  const root=el('input',{type:'text',id:'root',value:sum.root||localStorage.root||'',placeholder:'Y:\\Camera Photos'});
+  const ex=el('input',{type:'text',id:'ex',value:localStorage.exclude??'Astro*'});
+  const go=el('button',{className:'primary',id:'go',textContent:'Scan folder',type:'submit'});
+  const f=el('form',{className:'setup'},el('h2',{textContent:'Choose a folder to sort'}),
+    el('label',{},'Folder',root),
+    el('label',{},'Folders to skip, separated by commas',ex),
+    el('p',{className:'note',textContent:'Star photos score badly for focus and look alike, so folders starting with "Astro" are skipped unless you change this.'}),
+    el('div',{},go),el('div',{id:'prog'}));
+  f.onsubmit=async e=>{e.preventDefault(); localStorage.root=root.value; localStorage.exclude=ex.value;
+    try{await post('/api/scan',{root:root.value,exclude:ex.value}); refresh()}catch(err){alert(err.message)}};
+  main.append(f); paintProgress();
+}
+async function paintProgress(){
+  const p=$('#prog'), st=sum.status; if(!p||!st) return;
+  const busy=st.phase!=='idle'; $('#go').disabled=busy;
+  const kids=[];
+  if(busy){
+    kids.push(st.phase==='analyzing'?el('progress',{max:st.total||1,value:st.done}):el('progress'),
+      el('p',{textContent:$('#state').textContent}),
+      el('button',{type:'button',textContent:'Stop',onclick:()=>post('/api/stop').then(refresh)}),
+      el('p',{className:'note',textContent:'You can stop at any time. The next scan continues from the same place.'}));
+  }else{
+    if(st.message) kids.push(el('p',{textContent:st.message+' '+plural(sum.photos,'photo')+' checked, '+plural(sum.groups,'duplicate group')+'.'}));
+    if(sum.failed) kids.push(el('button',{type:'button',textContent:'Show '+plural(sum.failed,'unreadable file'),onclick:async()=>{
+      const list=await get('/api/failed'); clearTimeout(timer);
+      p.append(el('ul',{},...list.map(x=>el('li',{className:'dim',textContent:x.path+': '+x.error}))))}}));
+  }
+  if(st.unreadable.length) kids.push(el('p',{textContent:'These folders could not be opened: '+st.unreadable.join(', ')}));
+  p.replaceChildren(...kids);
+}
+
+async function blurry(){
+  const my=seq, hist=await get('/api/histogram'); if(my!==seq) return;
+  const top=Math.max(1,...hist.map(Math.sqrt));
+  const bars=el('div',{id:'hist'},...hist.map(n=>{const i=el('i');i.style.height=n?Math.max(4,100*Math.sqrt(n)/top)+'%':'0';return i}));
+  const label=el('span');
+  const paint=()=>{[...bars.children].forEach((b,i)=>b.classList.toggle('in',i<limit));
+    label.textContent=`Below ${limit}: ${plural(hist.slice(0,limit).reduce((a,b)=>a+b,0),'photo')}`};
+  const slide=el('input',{type:'range',id:'limit',min:1,max:100,value:limit,ariaLabel:'Sharpness limit',oninput:()=>{limit=+slide.value;paint()},
+    onchange:()=>{localStorage.limit=limit;open('blurry')}});
+  paint();
+  const grid=el('div',{className:'grid'});
+  const dk=el('input',{type:'checkbox',checked:dark,onchange:()=>{dark=dk.checked;open('blurry')}});
+  main.append(el('div',{className:'bar'},dark?null:el('div',{},bars,slide),dark?null:label,hideBox('Hide photos I\'ve decided on'),
+      sum.dark||dark?el('label',{},dk,` Show only the ${plural(sum.dark,'photo')} too dark to judge`):null,
+      el('button',{textContent:'Remove all undecided on this page',onclick:()=>{const c={};shown.forEach(i=>{if(!known.get(i).decision)c[i]='remove'});decide(c)}})),
+    el('p',{className:'note',textContent:dark?'These are too underexposed to tell whether they are in focus, even after brightening. They are kept out of the main list.':'Softest first. Underexposed photos are brightened before scoring. Drag the slider to widen or narrow the list. Open a photo and press Z to check it at 100%.'}),el('br'),grid);
+  const load=async()=>{
+    const rows=await get(`/api/blurry?limit=${limit}&offset=${offset-reviewed(shown)}&hide=${+hide}&dark=${+dark}`); if(my!==seq) return;
+    offset+=rows.length;
+    for(const s of rows) if(!known.has(s.id)){shown.push(s.id);grid.append(card(s))}
+    if(!shown.length) grid.append(el('p',{className:'note',textContent:dark?'Nothing left to review here.':'Nothing to review below this limit.'}));
+    if(rows.length===60) moreButton(load); else $('#more')?.remove();
+  };
+  await load();
+}
+
+async function dups(){
+  const my=seq, count=el('span'), list=el('div'), groups=new Map();
+  const suggest=g=>{const c={};g.items.forEach(s=>c[s.id]=s.id===g.best?'keep':'remove');return c};
+  const done=g=>g.items.filter(s=>known.get(s.id).decision!=='remove').length<2||g.items.every(s=>known.get(s.id).decision);
+  main.append(el('div',{className:'bar'},count,hideBox('Hide groups I\'ve finished'),
+      el('button',{textContent:'Use suggestion for all untouched groups on this page (skips possible brackets)',onclick:()=>{
+        const c={};for(const g of groups.values()) if(!g.mixed&&g.items.every(s=>!known.get(s.id).decision)) Object.assign(c,suggest(g)); decide(c)}})),
+    el('p',{className:'note',textContent:'The sharpest photo is suggested as the keeper. When sharpness is about equal, the larger one is. Nothing is marked until you choose.'}),list);
+  const load=async()=>{
+    const skip=hide?[...groups.values()].filter(done).length:0;
+    const r=await get(`/api/duplicates?offset=${groups.size-skip}&hide=${+hide}`); if(my!==seq) return;
+    if(!groups.size) count.textContent=plural(r.total,'group')+' to look at';
+    for(const g of r.groups){
+      if(groups.has(g.key)) continue;
+      groups.set(g.key,g);
+      const ids=g.items.map(s=>s.id); shown.push(...ids);
+      list.append(el('section',{className:'group'},
+        el('div',{className:'bar'},el('strong',{textContent:g.identical?plural(g.items.length,'identical copy').replace('copys','copies'):plural(g.items.length,'similar photo')}),
+          g.mixed?el('span',{className:'best',textContent:'Exposures differ: this may be a bracket'}):null,
+          el('button',{textContent:'Keep suggested, remove the rest',onclick:()=>decide(suggest(g))}),
+          el('button',{textContent:'Keep all',onclick:()=>decide(Object.fromEntries(ids.map(i=>[i,'keep'])))})),
+        el('div',{className:'grid'},...g.items.map(s=>card(s,{scope:ids,fine:g.same_size,best:s.id===g.best?(g.identical?'Suggested keeper':'Suggested keeper: sharpest'):null})))));
+    }
+    if(!groups.size) list.append(el('p',{className:'note',textContent:'No duplicate groups left to review.'}));
+    if(r.groups.length===20) moreButton(load); else $('#more')?.remove();
+  };
+  await load();
+}
+
+async function marked(){
+  const my=seq, r=await get('/api/marked?offset=0'); if(my!==seq) return;
+  await refresh();
+  if(my!==seq) return;
+  const act=async(url,word)=>{
+    main.querySelectorAll('.bar button').forEach(b=>b.disabled=true);
+    try{const x=await post(url); await refresh();
+      alert(`${plural(x[word],'photo')} ${word==='moved'?'moved':'put back'}.`+(x.problems.length?'\n\nNot done:\n'+x.problems.slice(0,15).join('\n'):''))}
+    catch(e){alert(e.message)}
+    open('marked');
+  };
+  main.append(el('div',{className:'bar'},
+      el('button',{className:'primary',disabled:!sum.marked,textContent:`Move ${plural(sum.marked,'photo')} (${bytes(sum.bytes)})`,onclick:()=>{
+        if(confirm(`Move ${plural(sum.marked,'photo')} to ${sum.removed_dir}?`+(r.wiped?`\n\nIn ${plural(r.wiped,'duplicate group')}, every copy is marked, so none would be left.`:''))) act('/api/move','moved')}}),
+      sum.moved?el('button',{textContent:`Put back ${plural(sum.moved,'moved photo')}`,onclick:()=>act('/api/restore','restored')}):null),
+    el('p',{className:'note',textContent:`Photos move to ${sum.removed_dir}, with their RAW and sidecar files. They still take up space until you delete that folder yourself.`}));
+  if(r.wiped) main.append(el('p',{className:'best',textContent:`In ${plural(r.wiped,'duplicate group')}, every copy is marked.`}));
+  const grid=el('div',{className:'grid'}); main.append(el('br'),grid);
+  const add=rows=>{offset+=rows.length; for(const s of rows) if(!known.has(s.id)){shown.push(s.id);grid.append(card(s))}
+    if(rows.length===60) moreButton(async()=>{const gone=shown.filter(i=>known.get(i).decision!=='remove').length;
+      const n=await get('/api/marked?offset='+(offset-gone)); if(my===seq) add(n.items)}); else $('#more')?.remove()};
+  add(r.items);
+  if(!r.items.length) grid.append(el('p',{className:'note',textContent:'Nothing is marked for removal.'}));
+}
+
+// ---- viewer: zoom and position carry over between photos, so duplicates can be compared ----
+let at=0, list=[], zoom=false, cx=.5, cy=.5, drag=null, returnTo;
+const big=$('#big'), stage=$('#stage');
+function view(id,scope){list=scope||shown; at=list.indexOf(id); zoom=false; cx=cy=.5; returnTo=document.activeElement; $('#view').hidden=false; document.body.style.overflow='hidden'; load()}
+function load(){
+  const s=known.get(list[at]); $('#view').className=s.decision||'';
+  $('#cap').textContent=`${at+1} of ${list.length}: ${s.name}, sharpness ${s.sharp}, ${s.w}×${s.h}, ${s.folder}`;
+  $('#prev').disabled=at===0; $('#next').disabled=at===list.length-1;
+  $('#wait').textContent='Loading full size…'; $('#wait').hidden=false; big.src='/thumb?id='+s.id;
+  const full=new Image(); full.src='/full?id='+s.id;
+  full.onload=()=>{if(known.get(list[at])===s&&!$('#view').hidden){big.src=full.src;$('#wait').hidden=true}};
+  full.onerror=()=>{if(list[at]===s.id) $('#wait').textContent='The full-size photo could not be opened.'};
+  if(at+1<list.length) new Image().src='/full?id='+list[at+1];
+}
+function place(){
+  const w=big.naturalWidth,h=big.naturalHeight,W=stage.clientWidth,H=stage.clientHeight; if(!w) return;
+  const k=zoom?1/devicePixelRatio:Math.min(W/w,H/h);
+  const pos=(c,size,box)=>size*k<=box?(box-size*k)/2:Math.min(0,Math.max(box-size*k,box/2-c*size*k));
+  big.style.transform=`translate(${pos(cx,w,W)}px,${pos(cy,h,H)}px) scale(${k})`;
+  stage.classList.toggle('zoom',zoom); $('#z').textContent=zoom?'Fit (Z)':'100% (Z)';
+}
+function step(d){if(list[at+d]!=null){at+=d;load()}}
+function close(){$('#view').hidden=true;document.body.style.overflow='';big.removeAttribute('src');returnTo?.focus()}
+function choose(d){const s=known.get(list[at]);decide({[s.id]:s.decision===d?null:d});$('#view').className=s.decision||''}
+big.onload=place; addEventListener('resize',place);
+stage.onpointerdown=e=>{drag={x:e.clientX,y:e.clientY,cx,cy,moved:false};stage.setPointerCapture(e.pointerId)};
+stage.onpointermove=e=>{if(!drag) return; const dx=e.clientX-drag.x,dy=e.clientY-drag.y; if(Math.hypot(dx,dy)>4) drag.moved=true;
+  if(zoom&&drag.moved){const k=1/devicePixelRatio;cx=Math.min(1,Math.max(0,drag.cx-dx/(big.naturalWidth*k)));cy=Math.min(1,Math.max(0,drag.cy-dy/(big.naturalHeight*k)));place()}};
+stage.onpointerup=e=>{if(drag&&!drag.moved){const b=big.getBoundingClientRect();if(!zoom){cx=Math.min(1,Math.max(0,(e.clientX-b.left)/b.width));cy=Math.min(1,Math.max(0,(e.clientY-b.top)/b.height))}zoom=!zoom;place()}drag=null};
+const flip=()=>{zoom=!zoom;place()};
+$('#prev').onclick=()=>step(-1);$('#next').onclick=()=>step(1);$('#z').onclick=flip;$('#k').onclick=()=>choose('keep');$('#r').onclick=()=>choose('remove');$('#x').onclick=close;
+addEventListener('keydown',e=>{
+  if($('#view').hidden||e.ctrlKey||e.metaKey||e.altKey) return;
+  const f={ArrowLeft:()=>step(-1),ArrowRight:()=>step(1),z:flip,k:()=>choose('keep'),r:()=>choose('remove'),Escape:close}[e.key.length===1?e.key.toLowerCase():e.key];
+  if(f){e.preventDefault();f()}
+});
+$('#tabs').onclick=e=>{if(e.target.dataset.tab) open(e.target.dataset.tab)};
+refresh().then(()=>open(sum.photos?'blurry':'setup'));
+</script>
+</body>
+</html>

@@ -1,0 +1,189 @@
+"""End-to-end tests on generated photos: python -m unittest"""
+import os
+import shutil
+import tempfile
+import unittest
+
+import cv2
+import numpy as np
+from PIL import Image
+
+from library import REMOVED, Library
+
+
+def scene(seed, w=2400, h=1600):
+    rng = np.random.default_rng(seed)
+    img = cv2.resize(rng.integers(40, 200, (4, 6, 3), np.uint8), (w, h), interpolation=cv2.INTER_CUBIC)
+    for _ in range(140):
+        c = tuple(int(v) for v in rng.integers(0, 255, 3))
+        x, y, r = int(rng.integers(w)), int(rng.integers(h)), int(rng.integers(15, 160))
+        if rng.random() < .5:
+            cv2.circle(img, (x, y), r, c, -1, cv2.LINE_AA)
+        else:
+            cv2.fillPoly(img, [np.int32([x, y]) + rng.integers(-r, r, (3, 2)).astype(np.int32)], c, cv2.LINE_AA)
+    return img
+
+
+def save(root, name, img, taken=None, quality=92):
+    path = os.path.join(root, name)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    im, exif = Image.fromarray(img[:, :, ::-1]), Image.Exif()
+    if taken:
+        exif.get_ifd(0x8769)[0x9003] = taken
+    im.save(path, quality=quality, exif=exif)
+    return path
+
+
+def blur(img, s):
+    return cv2.GaussianBlur(img, (0, 0), s)
+
+
+def reframe(img, n):
+    """Handheld drift between burst frames: a few percent sideways and down."""
+    return img[n * 40:1300 + n * 40, n * 70:2000 + n * 70]
+
+
+def build(root):
+    a, b, c, d, e = (scene(i) for i in range(1, 6))
+    save(root, "trip/sharp.jpg", a, "2020:01:01 10:00:00")
+    save(root, "trip/soft.jpg", blur(b, 8), "2020:01:01 11:00:00")
+    bokeh = blur(c, 15)
+    bokeh[500:1100, 900:1500] = c[500:1100, 900:1500]
+    save(root, "trip/portrait.jpg", bokeh, "2020:01:01 12:00:00")
+    for n, s in ((1, 2.5), (2, 0), (3, 1.2)):  # burst: middle frame is the sharp one
+        save(root, f"burst/b{n}.jpg", blur(reframe(d, n), s) if s else reframe(d, n),
+             f"2020:01:02 10:00:0{n}")
+    save(root, "burst/b4.jpg", scene(20), "2020:01:02 10:00:04")  # turned to another view mid-burst
+    rng = np.random.default_rng(0)
+    for n, img, k in (("sharp", scene(21), .2), ("soft", blur(scene(22), 8), .2), ("black", scene(23), .015)):
+        under = np.clip(img * k + rng.normal(0, .6, img.shape), 0, 255).round().astype(np.uint8)
+        save(root, f"under/{n}_under.jpg", under)
+    for n, k in ((1, 1), (2, .6), (3, .35)):
+        save(root, f"bracket/e{n}.jpg", (scene(24) * k).astype(np.uint8), f"2020:01:04 10:00:0{n}")
+    orig = save(root, "copies/orig.jpg", e, "2020:01:03 10:00:00")
+    shutil.copy2(orig, os.path.join(root, "copies/orig copy.jpg"))
+    save(root, "copies/small.jpg", cv2.resize(e, (900, 600), interpolation=cv2.INTER_AREA), quality=80)
+    # same scene a year apart: not a duplicate
+    save(root, "tripod/y1.jpg", scene(9), "2020:05:01 10:00:00")
+    save(root, "tripod/y2.jpg", np.roll(scene(9), 4, 1), "2021:05:01 10:00:00")
+    # RAW + JPG + sidecars are one photo
+    save(root, "pair/p1.jpg", blur(scene(11), 8))
+    for n in ("pair/p1.ARW", "pair/p1.xmp", "pair/p1.ARW.xmp", "pair/notes.txt"):
+        with open(os.path.join(root, n), "w") as f:
+            f.write("raw " + n)
+    save(root, "Astro 2020/stars.jpg", scene(12))
+    save(root, "trip/@eaDir/sharp.jpg", a)
+    with open(os.path.join(root, "trip/broken.jpg"), "wb") as f:
+        f.write(b"not a photo")
+
+
+def tree(root):
+    return {os.path.relpath(os.path.join(d, f), root).replace("\\", "/"): os.path.getsize(os.path.join(d, f))
+            for d, _, fs in os.walk(root) for f in fs}
+
+
+class Workflow(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.template = tempfile.mkdtemp()
+        build(cls.template)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.template)
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.root = os.path.join(self.tmp, "photos")
+        shutil.copytree(self.template, self.root)
+        self.lib = Library(self.root, os.path.join(self.tmp, "data"))
+        self.lib.scan(["Astro*"])
+        self.all = {s["name"]: s for s in self.lib.blurry(101, 0, False)}
+
+    def tearDown(self):
+        self.lib.db.close()
+        shutil.rmtree(self.tmp)
+
+    def test_scan_and_focus(self):
+        self.assertEqual(self.lib.status["message"], "Scan complete.")
+        self.assertNotIn("stars.jpg", self.all)
+        self.assertEqual(len(self.all), 18)
+        self.assertEqual(self.lib.summary()["failed"], 1)
+        self.assertLess(self.all["soft.jpg"]["sharp"], 45)
+        self.assertGreater(self.all["sharp.jpg"]["sharp"], 55)
+        self.assertGreater(self.all["portrait.jpg"]["sharp"], 55)
+        self.assertEqual(self.all["p1.jpg"]["files"], ["p1.jpg", "p1.ARW", "p1.xmp", "p1.ARW.xmp"])
+
+    def test_underexposed(self):
+        self.assertGreater(self.all["sharp_under.jpg"]["sharp"], 55)
+        self.assertLess(self.all["soft_under.jpg"]["sharp"], 45)
+        self.assertEqual([s["name"] for s in self.lib.blurry(45, 0, False, dark=True)], ["black_under.jpg"])
+
+    def test_bracket_is_flagged(self):
+        flags = {g["items"][0]["folder"]: g["mixed"] for g in self.lib.duplicates(0, True)["groups"]}
+        self.assertEqual(flags, {"bracket": True, "burst": False, "copies": False})
+
+    def test_duplicates(self):
+        got = {frozenset(i["name"] for i in g["items"]): g for g in self.lib.duplicates(0, True)["groups"]}
+        self.assertEqual(set(got), {frozenset(["b1.jpg", "b2.jpg", "b3.jpg"]),
+                                    frozenset(["orig.jpg", "orig copy.jpg", "small.jpg"]),
+                                    frozenset(["e1.jpg", "e2.jpg", "e3.jpg"])})
+        best = {g["items"][0]["name"] for g in got.values() if not g["mixed"]}
+        self.assertEqual(best, {"b2.jpg", "orig.jpg"})
+        # rejecting as blurry removes a photo from its duplicate group
+        self.lib.decide({self.all["b1.jpg"]["id"]: "remove"})
+        names = [{i["name"] for i in g["items"]} for g in self.lib.duplicates(0, True)["groups"]]
+        self.assertIn({"b2.jpg", "b3.jpg"}, names)
+
+    def test_move_and_restore(self):
+        before = tree(self.root)
+        self.lib.decide({self.all[n]["id"]: "remove" for n in ("p1.jpg", "soft.jpg")})
+        self.assertEqual(self.lib.move_marked(), dict(moved=2, problems=[]))
+        after = tree(self.root)
+        self.assertEqual(sorted(k for k in after if k.startswith(REMOVED)), sorted(
+            f"{REMOVED}/{p}" for p in ("trip/soft.jpg", "pair/p1.jpg", "pair/p1.ARW", "pair/p1.xmp", "pair/p1.ARW.xmp")))
+        self.assertIn("pair/notes.txt", after)
+        self.assertEqual(sorted(after.values()), sorted(before.values()))
+        self.lib.scan(["Astro*"])
+        self.assertEqual(self.lib.status["total"], 1)  # only the broken file is retried
+        self.assertEqual(self.lib.restore(), dict(restored=2, problems=[]))
+        self.assertEqual(tree(self.root), before)
+
+    def test_changed_or_occupied_files_are_safe(self):
+        soft = os.path.join(self.root, "trip", "soft.jpg")
+        self.lib.decide({self.all["soft.jpg"]["id"]: "remove"})
+        with open(soft, "ab") as f:
+            f.write(b"edited")
+        r = self.lib.move_marked()
+        self.assertEqual((r["moved"], len(r["problems"])), (0, 1))
+        self.assertTrue(os.path.exists(soft))
+        self.lib.decide({self.all["sharp.jpg"]["id"]: "remove"})
+        self.lib.move_marked()
+        src = os.path.join(self.root, "trip", "sharp.jpg")
+        with open(src, "w") as f:
+            f.write("new file")
+        self.assertEqual(len(self.lib.restore()["problems"]), 1)
+        with open(src) as f:
+            self.assertEqual(f.read(), "new file")
+
+    def test_failed_move_keeps_pair_together(self):
+        before = tree(self.root)
+        self.lib.decide({self.all["p1.jpg"]["id"]: "remove"})
+        real = os.rename
+
+        def flaky(a, b):
+            if a.endswith(".ARW"):
+                raise PermissionError("in use")
+            real(a, b)
+        os.rename = flaky
+        try:
+            r = self.lib.move_marked()
+        finally:
+            os.rename = real
+        self.assertEqual((r["moved"], len(r["problems"])), (0, 1))
+        self.assertEqual(tree(self.root), before)
+        self.assertEqual(self.lib.summary()["moved"], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
