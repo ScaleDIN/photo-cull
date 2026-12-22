@@ -141,9 +141,10 @@ MAX_LIFT = 8  # about 6 stops, since pixel values are gamma-encoded
 
 
 def focus(gray_full):
-    """(score at WORK size, score of the best areas at full resolution, too dark to judge).
+    """(score at WORK size, score of the best areas at full resolution, unsure).
 
     Only the sharpest few tiles count, so a sharp subject on a soft background passes.
+    Unsure means too dark, or too little detail (fog, plain sky), for the score to be trusted.
     Underexposed photos (say, shot for ISO invariance) are brightened before scoring.
     """
     white = float(np.percentile(fit(gray_full, 400), 99))
@@ -154,15 +155,15 @@ def focus(gray_full):
     tiles = _tile_scores(fit(gray_full, WORK), rows, cols)
     best = [t for t in np.argsort(-tiles)[:5] if tiles[t] >= 0]
     if not best:
-        return 0.0, 0.0, lift > 1
-    score = float(sum(tiles[t] for t in best)) / 5  # fewer than 5 usable tiles lowers it
+        return 0.0, 0.0, True
+    score = float(np.mean(tiles[best]))
     h, w = gray_full.shape
     fine = []
     for t in best:
         r, c = divmod(int(t), cols)
         crop = gray_full[r * h // rows:(r + 1) * h // rows, c * w // cols:(c + 1) * w // cols]
         fine.append(max(0.0, _tile_scores(crop, 1, 1)[0]))
-    return min(100.0, score), min(100.0, sum(fine) / 5), lift > MAX_LIFT or (lift > 1 and len(best) < 5)
+    return min(100.0, score), min(100.0, float(np.mean(fine))), lift > MAX_LIFT or len(best) < 5
 
 
 # ---------- similarity ----------
@@ -179,11 +180,11 @@ def hashes(gray):
 def analyze(path):
     img, dims, digest, taken = load(path)
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-    sharp, fine, dark = focus(gray)
+    sharp, fine, unsure = focus(gray)
     p, d = hashes(fit(gray, WORK))
     ok, thumb = cv2.imencode(".jpg", fit(img, 360), [cv2.IMWRITE_JPEG_QUALITY, 75])
     return dict(sharp=sharp, fine=fine, srcw=img.shape[1], srch=img.shape[0], w=dims[0], h=dims[1],
-                phash=p, dhash=d, contrast=float(gray.std()), bright=float(gray.mean()), dark=int(dark), chash=digest,
+                phash=p, dhash=d, contrast=float(gray.std()), bright=float(gray.mean()), unsure=int(unsure), chash=digest,
                 taken=taken, thumb=thumb.tobytes())
 
 
@@ -204,6 +205,14 @@ def mixed_exposure(members):
     """Same view at clearly different brightness (about a stop or more): maybe a bracket."""
     b = [m["bright"] for m in members]
     return max(b) > 1.3 * min(b) and max(b) - min(b) > 8
+
+
+def mixed_versions(members):
+    """Different files at different sizes or in different folders: one may be an edited export."""
+    if len({m["chash"] for m in members}) == 1:
+        return False
+    return (len({os.path.dirname(m["path"]) for m in members}) > 1
+            or len({tuple(sorted((m["w"], m["h"]))) for m in members}) > 1)
 
 
 def comparable_sharpness(s):

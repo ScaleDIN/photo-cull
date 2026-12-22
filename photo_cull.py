@@ -83,7 +83,7 @@ class Handler(BaseHTTPRequestHandler):
         if not lib:
             return self.send(dict(error="Scan a folder first."), code=409)
         if p == "/api/blurry":
-            return self.send(lib.blurry(float(q["limit"]), offset, hide, q.get("dark") == "1"))
+            return self.send(lib.blurry(float(q["limit"]), offset, hide, q.get("unsure") == "1"))
         if p == "/api/histogram":
             return self.send(lib.histogram())
         if p == "/api/duplicates":

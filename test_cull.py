@@ -58,6 +58,9 @@ def build(root):
     for n, img, k in (("sharp", scene(21), .2), ("soft", blur(scene(22), 8), .2), ("black", scene(23), .015)):
         under = np.clip(img * k + rng.normal(0, .6, img.shape), 0, 255).round().astype(np.uint8)
         save(root, f"under/{n}_under.jpg", under)
+    fog = blur(scene(30), 60)  # nothing in it to focus on, bar one small sharp boat
+    cv2.fillPoly(fog, [np.int32([[1200, 800], [1290, 800], [1245, 720]])], (20, 20, 20), cv2.LINE_AA)
+    save(root, "under/fog.jpg", fog)
     for n, k in ((1, 1), (2, .6), (3, .35)):
         save(root, f"bracket/e{n}.jpg", (scene(24) * k).astype(np.uint8), f"2020:01:04 10:00:0{n}")
     orig = save(root, "copies/orig.jpg", e, "2020:01:03 10:00:00")
@@ -117,11 +120,15 @@ class Workflow(unittest.TestCase):
     def test_underexposed(self):
         self.assertGreater(self.all["sharp_under.jpg"]["sharp"], 55)
         self.assertLess(self.all["soft_under.jpg"]["sharp"], 45)
-        self.assertEqual([s["name"] for s in self.lib.blurry(45, 0, False, dark=True)], ["black_under.jpg"])
+        self.assertEqual([s["name"] for s in self.lib.blurry(45, 0, False, unsure=True)], ["black_under.jpg", "fog.jpg"])
 
     def test_bracket_is_flagged(self):
         flags = {g["items"][0]["folder"]: g["mixed"] for g in self.lib.duplicates(0, True)["groups"]}
         self.assertEqual(flags, {"bracket": True, "burst": False, "copies": False})
+
+    def test_possible_edits_are_flagged(self):
+        flags = {g["items"][0]["folder"]: g["versions"] for g in self.lib.duplicates(0, True)["groups"]}
+        self.assertEqual(flags, {"bracket": False, "burst": False, "copies": True})
 
     def test_duplicates(self):
         got = {frozenset(i["name"] for i in g["items"]): g for g in self.lib.duplicates(0, True)["groups"]}

@@ -18,13 +18,13 @@ WORKERS = 8
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS shots(
   id INTEGER PRIMARY KEY, path TEXT UNIQUE, files TEXT, kind TEXT, sig TEXT, size INT, seen INT,
-  sharp REAL, fine REAL, srcw INT, srch INT, w INT, h INT, phash BLOB, dhash BLOB, contrast REAL, bright REAL, dark INT,
+  sharp REAL, fine REAL, srcw INT, srch INT, w INT, h INT, phash BLOB, dhash BLOB, contrast REAL, bright REAL, unsure INT,
   chash TEXT, taken REAL, thumb BLOB, error TEXT, decision TEXT, removed INT DEFAULT 0);
 CREATE TABLE IF NOT EXISTS moves(
   id INTEGER PRIMARY KEY, shot INT, src TEXT, dst TEXT, at REAL, state TEXT);
 """
 FIELDS = "id,path,files,kind,size,sharp,fine,srcw,srch,w,h,phash,dhash,contrast,bright,chash,taken,decision"
-RESULTS = ("sharp", "fine", "srcw", "srch", "w", "h", "phash", "dhash", "contrast", "bright", "dark", "chash", "taken", "thumb")
+RESULTS = ("sharp", "fine", "srcw", "srch", "w", "h", "phash", "dhash", "contrast", "bright", "unsure", "chash", "taken", "thumb")
 
 
 def bundle(folder, entries):
@@ -204,7 +204,7 @@ class Library:
     def summary(self):
         with self.lock:
             r = dict(self.db.execute(
-                "SELECT COUNT(sharp) photos, SUM(dark) dark, SUM(decision='remove') marked, SUM(error IS NOT NULL) failed, "
+                "SELECT COUNT(sharp) photos, SUM(unsure) unsure, SUM(decision='remove') marked, SUM(error IS NOT NULL) failed, "
                 "SUM(CASE WHEN decision='remove' THEN size ELSE 0 END) bytes "
                 "FROM shots WHERE seen=1 AND removed=0").fetchone())
             r["moved"] = self.db.execute("SELECT COUNT(DISTINCT shot) FROM moves WHERE state='moved'").fetchone()[0]
@@ -214,15 +214,15 @@ class Library:
     def histogram(self):
         with self.lock:
             rows = self.db.execute("SELECT MIN(99,CAST(sharp AS INT)) b, COUNT(*) n FROM shots "
-                                   "WHERE seen=1 AND removed=0 AND sharp IS NOT NULL AND dark=0 GROUP BY b").fetchall()
+                                   "WHERE seen=1 AND removed=0 AND sharp IS NOT NULL AND unsure=0 GROUP BY b").fetchall()
         out = [0] * 100
         for r in rows:
             out[r["b"]] = r["n"]
         return out
 
-    def blurry(self, limit, offset, hide_decided, dark=False):
+    def blurry(self, limit, offset, hide_decided, unsure=False):
         extra = " AND decision IS NULL" if hide_decided else ""
-        which = "dark=1 AND 101>?" if dark else "dark=0 AND sharp<?"
+        which = "unsure=1 AND 101>?" if unsure else "unsure=0 AND sharp<?"
         rows = self._rows(f"{which}{extra} ORDER BY sharp,id LIMIT 60 OFFSET ?", (limit, offset))
         return [self.public(s) for s in rows]
 
@@ -245,7 +245,7 @@ class Library:
             members.sort(key=lambda m: (m is not best, -A.comparable_sharpness(m)))
             same = len({tuple(sorted((m["srcw"], m["srch"]))) for m in members}) == 1
             page.append(dict(key=n, best=best["id"], identical=len({m["chash"] for m in members}) == 1,
-                             mixed=A.mixed_exposure(members), same_size=same, items=[self.public(m) for m in members]))
+                             mixed=A.mixed_exposure(members), versions=A.mixed_versions(members), same_size=same, items=[self.public(m) for m in members]))
         return dict(total=len(out), groups=page)
 
     def marked(self, offset):

@@ -86,7 +86,7 @@ ul{padding-left:18px}
 </div>
 <script>
 const $=s=>document.querySelector(s), main=$('#main');
-let tab='setup', sum={}, limit=+(localStorage.limit||45), hide=true, dark=false, offset=0, seq=0, shown=[], timer;
+let tab='setup', sum={}, limit=+(localStorage.limit||40), hide=true, unsure=false, offset=0, seq=0, shown=[], timer;
 const known=new Map(), cards=new Map();
 
 function el(tag,props={},...kids){
@@ -150,7 +150,7 @@ function card(s,opt={}){
 }
 
 function open(t){
-  if(t!==tab) dark=false;
+  if(t!==tab) unsure=false;
   tab=t; offset=0; shown=[]; cards.clear(); known.clear(); main.replaceChildren(); seq++;
   document.querySelectorAll('#tabs button').forEach(b=>b.setAttribute('aria-current',b.dataset.tab===t));
   if(t!=='setup'&&!sum.root){main.append(el('p',{className:'note',textContent:'Choose a folder and scan it first.'}));return}
@@ -211,16 +211,17 @@ async function blurry(){
     onchange:()=>{localStorage.limit=limit;open('blurry')}});
   paint();
   const grid=el('div',{className:'grid'});
-  const dk=el('input',{type:'checkbox',checked:dark,onchange:()=>{dark=dk.checked;open('blurry')}});
-  main.append(el('div',{className:'bar'},dark?null:el('div',{},bars,slide),dark?null:label,hideBox('Hide photos I\'ve decided on'),
-      sum.dark||dark?el('label',{},dk,` Show only the ${plural(sum.dark,'photo')} too dark to judge`):null,
-      el('button',{textContent:'Remove all undecided on this page',onclick:()=>{const c={};shown.forEach(i=>{if(!known.get(i).decision)c[i]='remove'});decide(c)}})),
-    el('p',{className:'note',textContent:dark?'These are too underexposed to tell whether they are in focus, even after brightening. They are kept out of the main list.':'Softest first. Underexposed photos are brightened before scoring. Drag the slider to widen or narrow the list. Open a photo and press Z to check it at 100%.'}),el('br'),grid);
+  const dk=el('input',{type:'checkbox',checked:unsure,onchange:()=>{unsure=dk.checked;open('blurry')}});
+  main.append(el('div',{className:'bar'},unsure?null:el('div',{},bars,slide),unsure?null:label,hideBox('Hide photos I\'ve decided on'),
+      sum.unsure||unsure?el('label',{},dk,` Show only the ${plural(sum.unsure,'photo')} that couldn't be judged`):null,
+      unsure?null:el('button',{textContent:'Remove all undecided on this page',onclick:()=>{const c={};shown.forEach(i=>{if(!known.get(i).decision)c[i]='remove'});
+        const n=Object.keys(c).length; if(n&&confirm(`Mark ${plural(n,'photo')} for removal without opening them?`)) decide(c)}})),
+    el('p',{className:'note',textContent:unsure?'These are too dark or have too little detail to tell whether they are in focus. They are kept out of the main list.':'Softest first. Underexposed photos are brightened before scoring. Drag the slider to widen or narrow the list. Open a photo and press Z to check it at 100%.'}),el('br'),grid);
   const load=async()=>{
-    const rows=await get(`/api/blurry?limit=${limit}&offset=${offset-reviewed(shown)}&hide=${+hide}&dark=${+dark}`); if(my!==seq) return;
+    const rows=await get(`/api/blurry?limit=${limit}&offset=${offset-reviewed(shown)}&hide=${+hide}&unsure=${+unsure}`); if(my!==seq) return;
     offset+=rows.length;
     for(const s of rows) if(!known.has(s.id)){shown.push(s.id);grid.append(card(s))}
-    if(!shown.length) grid.append(el('p',{className:'note',textContent:dark?'Nothing left to review here.':'Nothing to review below this limit.'}));
+    if(!shown.length) grid.append(el('p',{className:'note',textContent:unsure?'Nothing left to review here.':'Nothing to review below this limit.'}));
     if(rows.length===60) moreButton(load); else $('#more')?.remove();
   };
   await load();
@@ -231,8 +232,8 @@ async function dups(){
   const suggest=g=>{const c={};g.items.forEach(s=>c[s.id]=s.id===g.best?'keep':'remove');return c};
   const done=g=>g.items.filter(s=>known.get(s.id).decision!=='remove').length<2||g.items.every(s=>known.get(s.id).decision);
   main.append(el('div',{className:'bar'},count,hideBox('Hide groups I\'ve finished'),
-      el('button',{textContent:'Use suggestion for all untouched groups on this page (skips possible brackets)',onclick:()=>{
-        const c={};for(const g of groups.values()) if(!g.mixed&&g.items.every(s=>!known.get(s.id).decision)) Object.assign(c,suggest(g)); decide(c)}})),
+      el('button',{textContent:'Use suggestion for all untouched groups on this page (skips possible brackets and edits)',onclick:()=>{
+        const c={};for(const g of groups.values()) if(!g.mixed&&!g.versions&&g.items.every(s=>!known.get(s.id).decision)) Object.assign(c,suggest(g)); decide(c)}})),
     el('p',{className:'note',textContent:'The sharpest photo is suggested as the keeper. When sharpness is about equal, the larger one is. Nothing is marked until you choose.'}),list);
   const load=async()=>{
     const skip=hide?[...groups.values()].filter(done).length:0;
@@ -245,6 +246,7 @@ async function dups(){
       list.append(el('section',{className:'group'},
         el('div',{className:'bar'},el('strong',{textContent:g.identical?plural(g.items.length,'identical copy').replace('copys','copies'):plural(g.items.length,'similar photo')}),
           g.mixed?el('span',{className:'best',textContent:'Exposures differ: this may be a bracket'}):null,
+          g.versions?el('span',{className:'best',textContent:'Different sizes or folders: one may be an edit'}):null,
           el('button',{textContent:'Keep suggested, remove the rest',onclick:()=>decide(suggest(g))}),
           el('button',{textContent:'Keep all',onclick:()=>decide(Object.fromEntries(ids.map(i=>[i,'keep'])))})),
         el('div',{className:'grid'},...g.items.map(s=>card(s,{scope:ids,fine:g.same_size,best:s.id===g.best?(g.identical?'Suggested keeper':'Suggested keeper: sharpest'):null})))));
