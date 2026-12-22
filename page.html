@@ -98,7 +98,7 @@ function el(tag,props={},...kids){
 }
 async function get(u){const r=await fetch(u), j=await r.json(); if(!r.ok) throw Error(j.error); return j}
 async function post(u,b){const r=await fetch(u,{method:'POST',headers:{'X-Photo-Cull':'1','X-Library':key||''},body:JSON.stringify(b||{})}), j=await r.json(); if(!r.ok) throw Error(j.error); return j}
-const pic=(size,s)=>`/${size}?id=${s.id}&v=${s.v}`;
+const pic=(size,s)=>`/${size}?id=${s.id}&v=${s.v}${s.developed?'d':''}`;
 const num=n=>n.toLocaleString();
 const bytes=b=>b>=1e9?(b/1e9).toFixed(1)+' GB':b>=1e6?(b/1e6).toFixed(1)+' MB':Math.round(b/1e3)+' KB';
 const plural=(n,w)=>num(n)+' '+w+(n===1?'':'s');
@@ -146,6 +146,7 @@ function card(s,opt={}){
       el('div',{className:'dim',textContent:s.folder}),
       el('div',{className:'dim',textContent:`${s.w}×${s.h}, ${bytes(s.size)}`}),
       s.taken!=null?el('div',{className:'dim',textContent:when(s.taken)}):null,
+      s.developed?el('div',{className:'best',textContent:'Very dark: checked using the RAW'}):null,
       el('div',{textContent:'Sharpness '+s.sharp+(opt.fine?', fine detail '+s.fine:'')}),
       el('div',{className:'choice'},btn('keep','Keep'),btn('remove','Remove'))));
   cards.set(s.id,c); mark(s); return c;
@@ -301,7 +302,7 @@ const big=$('#big'), stage=$('#stage');
 function view(id,scope){list=scope||shown; at=list.indexOf(id); zoom=false; cx=cy=.5; returnTo=document.activeElement; $('#view').hidden=false; document.body.style.overflow='hidden'; load()}
 function load(){
   const s=known.get(list[at]); $('#view').className=s.decision||'';
-  $('#cap').textContent=`${at+1} of ${list.length}: ${s.name}, sharpness ${s.sharp}, ${s.w}×${s.h}, ${s.folder}`;
+  $('#cap').textContent=`${at+1} of ${list.length}: ${s.name}, sharpness ${s.sharp}, ${s.w}×${s.h}, ${s.folder}${s.developed?'. Brightened from the RAW, half size':''}`;
   $('#prev').disabled=at===0; $('#next').disabled=at===list.length-1;
   $('#wait').textContent='Loading full size…'; $('#wait').hidden=false; big.src=pic('thumb',s);
   const full=new Image(); full.src=pic('full',s);

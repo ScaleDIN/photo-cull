@@ -96,11 +96,13 @@ class Handler(BaseHTTPRequestHandler):
             data = lib.thumb(int(q["id"]))
             return self.send(data or b"", "image/jpeg", 200 if data else 404, cache=True)
         if p == "/full":
-            path = lib.path_of(int(q["id"]))
-            if os.path.splitext(path)[1].lower() in A.JPEG:
+            path, raw = lib.path_of(int(q["id"])), lib.developed_raw(int(q["id"]))
+            if not raw and os.path.splitext(path)[1].lower() in A.JPEG:
                 with open(path, "rb") as f:
                     return self.send(f.read(), "image/jpeg", cache=True)
-            img = A.load(path)[0]
+            img = A.develop(raw) if raw else None
+            if img is None:
+                img = A.load(path)[0]
             return self.send(cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 95])[1].tobytes(),
                              "image/jpeg", cache=True)
         self.send(dict(error="not found"), code=404)

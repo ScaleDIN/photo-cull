@@ -85,6 +85,12 @@ Only the sharpest parts of a photo count, so a sharp person in front of a blurre
 JPG, HEIC, PNG, TIFF, WebP, BMP and common RAW files, including ARW, CR2, CR3, NEF, RAF, DNG, ORF and RW2.
 It does not check videos.
 
+**Does it use the RAW or the JPG?**
+The JPG, if there is one next to the RAW. If you only shoot RAW, it uses the preview that the camera stores inside the
+RAW. Many cameras store a full-size one, which works just as well. Some store a small one, and then slight focus misses
+are harder to see. If a photo is too dark to judge, the app develops the RAW with more brightness and checks again.
+Your files are never changed.
+
 **What happens to RAW and JPG pairs?**
 Files with the same name in the same folder count as one photo. If you remove it, the RAW, the JPG, any settings files
 (XMP or AAE) and any video clip with that name (as in a Live Photo) all move together.

@@ -6,12 +6,14 @@ import shutil
 import tempfile
 import threading
 import unittest
+from unittest import mock
 from http.server import ThreadingHTTPServer
 
 import cv2
 import numpy as np
 from PIL import Image
 
+import analyze
 from library import REMOVED, Library
 from photo_cull import App, Handler
 
@@ -135,6 +137,35 @@ class Workflow(unittest.TestCase):
     def test_bracket_is_flagged(self):
         flags = {g["items"][0]["folder"]: g["mixed"] for g in self.lib.duplicates(0, True)["groups"]}
         self.assertEqual(flags, {"bracket": True, "burst": False, "flight": False, "copies": False})
+
+    def test_dark_photo_is_checked_from_raw(self):
+        black = os.path.join(self.root, "under", "black_under.jpg")
+        self.assertTrue(analyze.analyze(black, black[:-3] + "ARW")["unsure"])  # no readable RAW: stays unsure
+        grain = np.random.default_rng(1).normal(0, 1, (1600, 2400, 1))
+        soft, lit = blur(scene(23), 12), scene(23)
+        for raw, unsure, low, high in ((lit, 0, 55, 100), (soft, 0, 0, 40), (soft + grain * 45, 1, 0, 100), (None, 1, 0, 100)):
+            raw = None if raw is None else np.clip(raw, 0, 255).astype(np.uint8)
+            with mock.patch.object(analyze, "develop", return_value=raw) as dev:
+                r = analyze.analyze(black, "x.ARW")
+                self.assertEqual((r["unsure"], r["developed"]), (unsure, 1 - unsure))
+                self.assertTrue(low <= r["sharp"] <= high, r["sharp"])
+                dev.assert_called_once()
+                dev.reset_mock()
+                analyze.analyze(os.path.join(self.root, "trip", "sharp.jpg"), "x.ARW")
+                dev.assert_not_called()  # RAW files are only opened when needed
+
+    def test_older_saved_results_are_upgraded(self):
+        self.lib.decide({self.all["sharp.jpg"]["id"]: "keep"})
+        with self.lib.db as db:
+            db.execute("ALTER TABLE shots DROP COLUMN developed")
+        lib = Library(self.root, os.path.join(self.tmp, "data"))
+        try:
+            lib.scan(["Astro*"])
+            self.assertEqual(lib.status["total"], 3)  # two unsure photos and the broken file
+            kept = [s["name"] for s in lib.blurry(101, 0, False) if s["decision"] == "keep"]
+            self.assertEqual(kept, ["sharp.jpg"])
+        finally:
+            lib.db.close()
 
     def test_possible_edits_are_flagged(self):
         flags = {g["items"][0]["folder"]: g["versions"] for g in self.lib.duplicates(0, True)["groups"]}

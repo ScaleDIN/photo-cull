@@ -19,13 +19,13 @@ WORKERS = 8
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS shots(
   id INTEGER PRIMARY KEY, path TEXT UNIQUE, files TEXT, kind TEXT, sig TEXT, size INT, seen INT,
-  sharp REAL, fine REAL, srcw INT, srch INT, w INT, h INT, phash BLOB, dhash BLOB, contrast REAL, bright REAL, unsure INT,
+  sharp REAL, fine REAL, srcw INT, srch INT, w INT, h INT, phash BLOB, dhash BLOB, contrast REAL, bright REAL, unsure INT, developed INT,
   chash TEXT, taken REAL, thumb BLOB, error TEXT, decision TEXT, removed INT DEFAULT 0);
 CREATE TABLE IF NOT EXISTS moves(
   id INTEGER PRIMARY KEY, shot INT, src TEXT, dst TEXT, at REAL, state TEXT);
 """
-FIELDS = "id,path,files,kind,size,sharp,fine,srcw,srch,w,h,phash,dhash,contrast,bright,chash,taken,decision"
-RESULTS = ("sharp", "fine", "srcw", "srch", "w", "h", "phash", "dhash", "contrast", "bright", "unsure", "chash", "taken", "thumb")
+FIELDS = "id,path,files,kind,size,sharp,fine,srcw,srch,w,h,phash,dhash,contrast,bright,chash,taken,decision,developed"
+RESULTS = ("sharp", "fine", "srcw", "srch", "w", "h", "phash", "dhash", "contrast", "bright", "unsure", "developed", "chash", "taken", "thumb")
 
 
 def bundle(folder, entries):
@@ -60,6 +60,10 @@ class Library:
         self.db = sqlite3.connect(os.path.join(data_dir, self.key + ".sqlite"), check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.db.executescript("PRAGMA journal_mode=WAL;" + SCHEMA)
+        if "developed" not in [r["name"] for r in self.db.execute("PRAGMA table_info(shots)")]:
+            with self.db:  # saved by an older version: check the unsure ones again, keep all choices
+                self.db.execute("ALTER TABLE shots ADD COLUMN developed INT")
+                self.db.execute("UPDATE shots SET sharp=NULL WHERE unsure=1")
         self.lock = threading.RLock()
         self.stop = threading.Event()
         self.status = dict(phase="idle", found=0, total=0, done=0, errors=0, unreadable=[], message="", eta=None)
@@ -116,12 +120,13 @@ class Library:
         if self.stop.is_set():
             self.status.update(phase="idle", message="Stopped while listing files.")
             return
-        todo = []
+        todo, raws = [], {}
         with self.lock, self.db:
             old = {r["path"]: r for r in self.db.execute("SELECT id,path,sig,sharp,error FROM shots")}
             self.db.execute("UPDATE shots SET seen=0")
             for folder, kind, files in found:
                 path = os.path.join(folder, files[0][0])
+                raws[path] = next((os.path.join(folder, f[0]) for f in files if f[1] in A.RAW), None)
                 sig = f"{files[0][2]}:{files[0][3]:.0f}"
                 listing = json.dumps([[f[0], f[2], round(f[3])] for f in files])
                 size = sum(f[2] for f in files)
@@ -144,7 +149,7 @@ class Library:
 
         def work(path):
             try:
-                return path, A.analyze(path), None
+                return path, A.analyze(path, raws[path]), None
             except Exception as e:
                 return path, None, f"{type(e).__name__}: {e}"
 
@@ -202,7 +207,7 @@ class Library:
         return dict(id=s["id"], v=s["chash"], name=os.path.basename(s["path"]),
                     folder=os.path.relpath(os.path.dirname(s["path"]), self.root),
                     files=[f[0] for f in json.loads(s["files"])], size=s["size"], w=s["w"], h=s["h"],
-                    sharp=round(s["sharp"], 1), fine=round(s["fine"], 1), taken=s["taken"], decision=s["decision"])
+                    sharp=round(s["sharp"], 1), fine=round(s["fine"], 1), taken=s["taken"], decision=s["decision"], developed=bool(s["developed"]))
 
     def summary(self):
         with self.lock:
@@ -338,6 +343,15 @@ class Library:
         with self.lock:
             r = self.db.execute("SELECT thumb FROM shots WHERE id=?", (sid,)).fetchone()
         return r and r["thumb"]
+
+    def developed_raw(self, sid):
+        """The RAW file of a photo that was judged from its RAW, otherwise None."""
+        with self.lock:
+            r = self.db.execute("SELECT path,files FROM shots WHERE id=? AND developed=1", (sid,)).fetchone()
+        if r:
+            for name, *_ in json.loads(r["files"]):
+                if os.path.splitext(name)[1].lower() in A.RAW:
+                    return os.path.join(os.path.dirname(r["path"]), name)
 
     def path_of(self, sid):
         with self.lock:

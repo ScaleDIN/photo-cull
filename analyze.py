@@ -71,6 +71,28 @@ def load(path):
     return img, (img.shape[1], img.shape[0]), digest, taken_at(io.BytesIO(data))
 
 
+MAX_PUSH = 256  # 8 stops; past that there is mostly noise
+
+
+def develop(path):
+    """Brightened half-size image from the RAW data, or None if there is too little light in it."""
+    with rawpy.imread(path) as raw:
+        lin = raw.postprocess(half_size=True, use_camera_wb=True, no_auto_bright=True, gamma=(1, 1), output_bps=16)
+    white = float(np.percentile(lin[::8, ::8, 1], 99)) / 65535
+    if white * MAX_PUSH < .6:
+        return None
+    levels = np.arange(65536, dtype=np.float32) / 65535 * max(1.0, .6 / white)
+    curve = (np.minimum(levels, 1) ** (1 / 2.2) * 255).astype(np.uint8)
+    return cv2.cvtColor(curve[lin], cv2.COLOR_RGB2BGR)
+
+
+def noisy(gray):
+    """Whether grain is strong enough, even in the smoothest areas, to pass for sharp edges."""
+    g = cv2.GaussianBlur(fit(gray, WORK), (0, 0), 0.7).astype(np.float32)
+    grain = (g - cv2.GaussianBlur(g, (0, 0), 2)) ** 2
+    return float(np.percentile(np.sqrt(cv2.blur(grain, (32, 32))[16::32, 16::32]), 20)) > 4
+
+
 def _sampled_hash(path, block=1 << 17):
     """RAW files are huge: hash the size plus five blocks instead of every byte."""
     size = os.path.getsize(path)
@@ -141,7 +163,7 @@ MAX_LIFT = 8  # about 6 stops, since pixel values are gamma-encoded
 
 
 def focus(gray_full):
-    """(score at WORK size, score of the best areas at full resolution, unsure).
+    """(score at WORK size, score of the best areas at full resolution, unsure, underexposed).
 
     Only the sharpest few tiles count, so a sharp subject on a soft background passes.
     Unsure means too dark, or too little detail (fog, plain sky), for the score to be trusted.
@@ -155,7 +177,7 @@ def focus(gray_full):
     tiles = _tile_scores(fit(gray_full, WORK), rows, cols)
     best = [t for t in np.argsort(-tiles)[:5] if tiles[t] >= 0]
     if not best:
-        return 0.0, 0.0, True
+        return 0.0, 0.0, True, lift > 1
     score = float(np.mean(tiles[best]))
     h, w = gray_full.shape
     fine = []
@@ -163,7 +185,7 @@ def focus(gray_full):
         r, c = divmod(int(t), cols)
         crop = gray_full[r * h // rows:(r + 1) * h // rows, c * w // cols:(c + 1) * w // cols]
         fine.append(max(0.0, _tile_scores(crop, 1, 1)[0]))
-    return min(100.0, score), min(100.0, float(np.mean(fine))), lift > MAX_LIFT or len(best) < 5
+    return min(100.0, score), min(100.0, float(np.mean(fine))), lift > MAX_LIFT or len(best) < 5, lift > 1
 
 
 # ---------- similarity ----------
@@ -177,14 +199,27 @@ def hashes(gray):
     return p, np.packbits(s[:, 1:] > s[:, :-1]).tobytes()
 
 
-def analyze(path):
+def analyze(path, raw=None):
+    """Measure one photo. raw is its RAW file, used only if the photo is too dark to judge."""
     img, dims, digest, taken = load(path)
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-    sharp, fine, unsure = focus(gray)
+    sharp, fine, unsure, under = focus(gray)
+    srch, srcw = gray.shape
+    developed = False
+    if unsure and under and raw:
+        try:
+            lit = develop(raw)
+        except Exception:  # damaged or unsupported RAW: the photo simply stays "couldn't be judged"
+            lit = None
+        if lit is not None:
+            lit = cv2.cvtColor(lit, cv2.COLOR_BGR2GRAY)
+            again = focus(lit)
+            if not again[2] and not noisy(lit):
+                (sharp, fine, unsure, _), (srch, srcw), developed = again, lit.shape, True
     p, d = hashes(fit(gray, WORK))
     ok, thumb = cv2.imencode(".jpg", fit(img, 360), [cv2.IMWRITE_JPEG_QUALITY, 75])
-    return dict(sharp=sharp, fine=fine, srcw=img.shape[1], srch=img.shape[0], w=dims[0], h=dims[1],
-                phash=p, dhash=d, contrast=float(gray.std()), bright=float(gray.mean()), unsure=int(unsure), chash=digest,
+    return dict(sharp=sharp, fine=fine, srcw=srcw, srch=srch, w=dims[0], h=dims[1],
+                phash=p, dhash=d, contrast=float(gray.std()), bright=float(gray.mean()), unsure=int(unsure), developed=int(developed), chash=digest,
                 taken=taken, thumb=thumb.tobytes())
 
 
