@@ -1,0 +1,57 @@
+# Set up LM Studio for Photo Cull
+
+Some extra checks, such as **Plane cut off**, ask an AI model that runs on your own computer. For that you need
+[LM Studio](https://lmstudio.ai), a free app that runs AI models. You don't need it for anything else in Photo Cull.
+
+Your photos stay on your computer. Setting it up takes a download of several GB.
+
+## 1. Check your graphics card
+
+Open the Photo Cull folder and double-click **Check for local AI**. It looks at your graphics card and tells you which
+model suits it. It only reads: it doesn't install, change or send anything.
+
+**Does it say that a driver is missing or not working?** Install the driver first, from the website of the graphics card
+or PC maker. Then restart and check again. Without it, models won't load.
+
+**Did Windows show a warning?** Choose **More info**, then **Run anyway**, if you trust where you got Photo Cull.
+
+## 2. Install LM Studio
+
+1. Download it from [lmstudio.ai](https://lmstudio.ai) and install it.
+2. Open it, search for the model that the check suggested, and download it.
+
+| Memory on the graphics card | Model | Download |
+| --- | --- | --- |
+| 10 GB or more | `google/gemma-4-12b-qat` | 7.2 GB |
+| 8 GB | `qwen3.5-9b` | 6.6 GB |
+| 6 GB | `qwen3.5-4b` | 3.4 GB |
+
+These were tested on one PC, with a 12 GB NVIDIA card. The advice for smaller cards is worked out from the memory each
+model used, so it's an estimate. With less than 5 GB, a model
+would probably be too slow. Other models that can look at pictures may work too.
+
+## 3. Turn on its local server
+
+In LM Studio, open the **Developer** page and switch the server on. Leave the port at **1234**, and leave the option
+to serve on the local network off. Then load the model you downloaded.
+
+Double-click **Check for local AI** again. It should say **Its local server: on**.
+
+## 4. Use it in Photo Cull
+
+1. Open the **Extra checks** tab and press **Install** next to **Plane cut off**.
+2. Press **Check my photos for this now**.
+
+Keep LM Studio open while Photo Cull is checking.
+
+## If something goes wrong
+
+| What you see | What to do |
+| --- | --- |
+| LM Studio isn't answering | Open LM Studio and turn on its local server |
+| LM Studio has no model that can look at pictures | Download the suggested model. Not every model can look at pictures |
+| No model is loaded | Load the model in LM Studio |
+| The model won't load | Check that the graphics driver works (step 1), or choose a smaller model |
+| The model is too slow | It may not fit on your graphics card. Choose a smaller one, and close games and other heavy apps |
+
+After you fix it, check the photos again. Photos that already have an answer aren't asked about twice.

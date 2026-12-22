@@ -86,6 +86,8 @@ and you choose **Keep** or **Remove**. To turn a check off or uninstall it, pres
 | Check | What it finds |
 | --- | --- |
 | Overexposed | Photos with large pure white areas, such as a burnt-out sky |
+| Soft planes | Airshow photos where the plane is out of focus or smeared by hot air |
+| Plane cut off | Airshow photos where a plane runs out of the frame. It needs [LM Studio](docs/local-ai.md), a free app that runs AI models on your own computer |
 
 New checks, and new versions of the ones you have, appear in the same place.
 
@@ -188,6 +190,7 @@ shots. Check a photo yourself before you remove it.
 | `app/page.html` | The page you see in the browser |
 | `app/update.py` | Looks for a newer version and installs it |
 | `app/plugins.py`, `app/plugin_host.py` | Installs and runs extra checks |
+| `Check for local AI.cmd`, `app/local_ai.ps1` | Suggests an AI model that suits the graphics card |
 | `catalog/` | The extra checks people can install, and [how to write one](catalog/README.md) |
 | `app/version.json` | The version number and a short note about what changed |
 

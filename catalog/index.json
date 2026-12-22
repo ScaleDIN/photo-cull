@@ -1,6 +1,17 @@
 {
   "plugins": [
     {
+      "key": "cut-off",
+      "title": "Plane cut off (needs LM Studio)",
+      "about": "For airshow photos: finds planes and helicopters that run out of the frame. It asks an AI model on your own computer, so LM Studio must be running with a model that can look at pictures. It can be wrong about planes very close to the edge.",
+      "version": "1.0.0",
+      "api": 1,
+      "files": {
+        "check.py": "5d622c16ded38fb84e5474499da40af6d758562283c2801f931378210b0a87d8",
+        "plugin.json": "c929593552212df30726ecb7159ebb29300618d819f7c06f48a796c6df2f17d3"
+      }
+    },
+    {
       "key": "overexposed",
       "title": "Overexposed",
       "about": "Finds photos with large areas that are pure white, such as a burnt-out sky. White walls, snow and lamps can look the same to it. If you have the RAW file, it may still hold the lost detail.",

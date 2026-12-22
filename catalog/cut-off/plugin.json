@@ -1,0 +1,8 @@
+{
+  "key": "cut-off",
+  "title": "Plane cut off (needs LM Studio)",
+  "about": "For airshow photos: finds planes and helicopters that run out of the frame. It asks an AI model on your own computer, so LM Studio must be running with a model that can look at pictures. It can be wrong about planes very close to the edge.",
+  "version": "1.0.0",
+  "api": 1,
+  "limit": 40
+}

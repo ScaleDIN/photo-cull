@@ -1,5 +1,6 @@
 """Tests for extra checks: running them, broken ones, and installing them from a pretend GitHub"""
 import http.client
+import http.server
 import importlib.util
 import json
 import os
@@ -119,6 +120,59 @@ class Extra(unittest.TestCase):
         self.assertLess(score(cv2.GaussianBlur(plane, (0, 0), 2.5)), 40)
         self.assertIsNone(score(sky))
         self.assertIsNone(score(np.random.default_rng(1).integers(0, 255, (100, 150), np.uint8).repeat(16, 0).repeat(16, 1)))
+
+    def test_cut_off(self):
+        asked, models = [], []
+
+        class LMStudio(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def reply(self, d):
+                body = json.dumps(d).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self):
+                self.reply(dict(data=models))
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                asked.append(body["model"])
+                self.reply(dict(choices=[dict(message=dict(content="Yes."))]))
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), LMStudio)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        with open(os.path.join(CATALOG, "cut-off", "check.py"), encoding="utf-8") as f:
+            code = f.read()
+        self.assertIn('"http://127.0.0.1:1234"', code)
+        code = code.replace(":1234", f":{server.server_address[1]}")
+        sky = np.full((600, 900, 3), 170, np.uint8)
+        inside, across = sky.copy(), sky.copy()
+        inside[250:300, 300:600] = across[250:300, 600:] = 40
+
+        def run():
+            runner = Runner(self.add("cut-off", code), os.path.join(self.data, "log.txt"))
+            self.addCleanup(runner.close)
+            out = []
+            for img in (inside, across):
+                try:
+                    out.append(runner.check(img, dict(name="a.jpg", width=900, height=600, taken=None))[0])
+                except Failed as e:
+                    out.append(str(e))
+            return out
+        self.assertIn("no model that can look at pictures", run()[0])
+        models += [dict(id="text", type="llm", state="loaded"), dict(id="other", type="vlm", state="not-loaded")]
+        self.assertIn("no model is loaded", run()[0])
+        models.append(dict(id="eyes", type="vlm", state="loaded"))
+        self.assertEqual(run(), [100, 10])
+        self.assertEqual(asked, ["eyes"] * 2)  # once to load the model, once for the photo with something at its edge
+        server.shutdown()
+        server.server_close()
+        self.assertIn("LM Studio isn't answering", run()[0])
 
     def test_unusable_folders(self):
         self.assertIsNone(self.add().problem)
@@ -249,7 +303,7 @@ class Extra(unittest.TestCase):
             return out
         try:
             with mock.patch.object(update, "fetch", github):
-                self.assertEqual(ask("GET", "/api/catalog")[1][0]["key"], "overexposed")
+                self.assertIn("overexposed", [d["key"] for d in ask("GET", "/api/catalog")[1]])
                 want = dict(key="overexposed", do="install")
                 self.assertEqual(ask("POST", "/api/plugins", want, mine="")[0], 403)
                 with mock.patch.object(app, "busy", return_value=True):
