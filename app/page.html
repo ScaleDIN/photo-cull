@@ -104,7 +104,7 @@ ul{padding-left:18px}
 </div>
 <script>
 const $=s=>document.querySelector(s), main=$('#main');
-let tab='setup', sum={}, hide=true, unsure=false, offset=0, seq=0, shown=[], timer, key, picked;
+let tab='setup', sum={}, hide=true, unsure=false, offset=0, seq=0, shown=[], timer, key, picked, folder; // folder: chosen on the Folder tab but not checked yet
 const known=new Map(), cards=new Map();
 
 function el(tag,props={},...kids){
@@ -192,12 +192,12 @@ function moreButton(fn){
 const reviewed=ids=>hide?ids.filter(i=>known.get(i)?.decision).length:0;
 
 async function setup(){
-  const root=el('input',{type:'text',id:'root',value:sum.root||localStorage.root||'',placeholder:'For example D:\\Photos\\2024'});
+  const root=el('input',{type:'text',id:'root',value:folder??(sum.root||localStorage.root||''),oninput:()=>{folder=root.value},placeholder:'For example D:\\Photos\\2024'});
   const choose=el('button',{type:'button',textContent:'Choose folder…',onclick:async()=>{
     choose.disabled=true;
-    try{const r=await post('/api/pick',{start:root.value}); if(r.root) root.value=r.root}catch(e){alert(e.message)}
+    try{const r=await post('/api/pick',{start:root.value}); if(r.root) folder=root.value=r.root}catch(e){alert(e.message)}
     choose.disabled=false}});
-  const ex=el('input',{type:'text',id:'ex',value:localStorage.exclude??'Astro*'});
+  const ex=el('input',{type:'text',id:'ex',value:localStorage.exclude??'Astro*',oninput:()=>{localStorage.exclude=ex.value}});
   const go=el('button',{className:'primary',id:'go',textContent:'Check these photos',type:'submit'});
   const also=el('fieldset',{className:'also'});
   const paint=async()=>{
@@ -217,22 +217,21 @@ async function setup(){
       el('p',{className:'note',textContent:'"Astro*" skips every folder whose name starts with Astro. Star photos often look blurred and alike to the app, so it can\'t judge them well. Clear the box to check everything.'})),
     also,
     el('div',{},go),el('div',{id:'prog'}));
-  f.onsubmit=async e=>{e.preventDefault(); localStorage.root=root.value; localStorage.exclude=ex.value;
-    await check(root.value)};
+  f.onsubmit=async e=>{e.preventDefault(); await check(root.value)};
   main.append(f); paintProgress();
 }
 const tell=async(key,d)=>post('/api/plugins',{key,do:d});
 const MANAGE='+';
 async function check(root){
-  try{await post('/api/scan',{root,exclude:localStorage.exclude??'Astro*'}); await refresh(); return true}catch(e){alert(e.message)}
+  try{await post('/api/scan',{root,exclude:localStorage.exclude??'Astro*'}); localStorage.root=root; folder=undefined; await refresh(); return true}catch(e){alert(e.message)}
 }
 function manage(){
   const my=seq, mine=el('div'), more=el('div'), say=el('p',{className:'best',role:'status'}), next=el('div');
   const run=async(b,words,fn,after,ready)=>{b.disabled=true; say.textContent=words; next.replaceChildren();
     try{await fn(); say.textContent=after;
-      if(ready) next.append(el('button',{className:'primary',textContent:sum.root?'Check my photos for this now':'Choose a folder to check',onclick:async()=>{
-        if(!sum.root||await check(sum.root)) open('setup')}}),
-        sum.root?el('p',{className:'note',textContent:'Only the new check runs on photos you already checked. Your choices are kept.'}):null)}
+      if(ready) next.append(el('button',{className:'primary',textContent:folder||sum.root?'Check my photos for this now':'Choose a folder to check',onclick:async()=>{
+        const f=folder||sum.root; if(!f||await check(f)) open('setup')}}),
+        sum.root&&!folder?el('p',{className:'note',textContent:'Only the new check runs on photos you already checked. Your choices are kept.'}):null)}
     catch(e){say.textContent='That didn\'t work: '+e.message.replace(/\.?$/,'.')}
     b.disabled=false; await paint(); await look()};
   const paint=async()=>{

@@ -1,4 +1,4 @@
 {
-  "version": 5,
-  "notes": "New extra checks for airshow photos, and a guide to checks that use an AI model on your own computer."
+  "version": 6,
+  "notes": "The Folder tab keeps the folder you chose when you look at another tab."
 }
