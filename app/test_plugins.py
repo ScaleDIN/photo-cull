@@ -121,7 +121,8 @@ class Extra(unittest.TestCase):
         self.assertIsNone(score(sky))
         self.assertIsNone(score(np.random.default_rng(1).integers(0, 255, (100, 150), np.uint8).repeat(16, 0).repeat(16, 1)))
 
-    def test_cut_off(self):
+    def lm_studio(self, key):
+        """A pretend LM Studio, and a plugin's code changed to ask it. It says yes unless answers holds something else."""
         asked, models, answers = [], [], []
 
         class LMStudio(http.server.BaseHTTPRequestHandler):
@@ -146,10 +147,13 @@ class Extra(unittest.TestCase):
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
-        with open(os.path.join(CATALOG, "cut-off", "check.py"), encoding="utf-8") as f:
+        with open(os.path.join(CATALOG, key, "check.py"), encoding="utf-8") as f:
             code = f.read()
         self.assertIn('"http://127.0.0.1:1234"', code)
-        code = code.replace(":1234", f":{server.server_address[1]}")
+        return code.replace(":1234", f":{server.server_address[1]}"), server, asked, models, answers
+
+    def test_cut_off(self):
+        code, server, asked, models, answers = self.lm_studio("cut-off")
         sky = np.full((600, 900, 3), 170, np.uint8)
         inside, across = sky.copy(), sky.copy()
         inside[250:300, 300:600] = across[250:300, 600:] = 40
@@ -178,6 +182,18 @@ class Extra(unittest.TestCase):
         server.shutdown()
         server.server_close()
         self.assertIn("LM Studio isn't answering", run()[0])
+
+    def test_screenshots(self):
+        code, server, asked, models, answers = self.lm_studio("screenshots")
+        models.append(dict(id="eyes", type="vlm", state="loaded"))
+        answers[:] = ["Photo", "Screenshot.", "A document", "Receipt", "photo", "No idea"]  # the first is for loading the model
+        runner = Runner(self.add("screenshots", code), os.path.join(self.data, "log.txt"))
+        self.addCleanup(runner.close)
+
+        def check():
+            return runner.check(np.zeros((60, 90, 3), np.uint8), dict(name="a.jpg", width=90, height=60, taken=None))
+        self.assertEqual([check()[0] for _ in range(4)], [10, 20, 20, 90])
+        self.assertRaisesRegex(Failed, "no usable answer", check)
 
     def test_unusable_folders(self):
         self.assertIsNone(self.add().problem)

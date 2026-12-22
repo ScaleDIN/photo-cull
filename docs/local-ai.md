@@ -1,6 +1,7 @@
 # Set up LM Studio for Photo Cull
 
-Some extra checks, such as **Plane cut off**, ask an AI model that runs on your own computer. For that you need
+Some extra checks, such as **Plane cut off** and **Screenshots and documents**, ask an AI model that runs on your own
+computer. For that you need
 [LM Studio](https://lmstudio.ai), a free app that runs AI models. You don't need it for anything else in Photo Cull.
 
 Your photos stay on your computer. Setting it up takes a download of several GB.
@@ -39,7 +40,7 @@ Double-click **Check for local AI** again. It should say **Its local server: on*
 
 ## 4. Use it in Photo Cull
 
-1. Open the **Extra checks** tab and press **Install** next to **Plane cut off**.
+1. Open the **Extra checks** tab and press **Install** next to **Plane cut off** or **Screenshots and documents**.
 2. Press **Check my photos for this now**.
 
 Keep LM Studio open while Photo Cull is checking.

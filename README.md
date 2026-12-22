@@ -88,6 +88,7 @@ and you choose **Keep** or **Remove**. To turn a check off or uninstall it, pres
 | Overexposed | Photos with large pure white areas, such as a burnt-out sky |
 | Soft planes | Airshow photos where the plane is out of focus or smeared by hot air |
 | Plane cut off | Airshow photos where a plane runs out of the frame. It needs [LM Studio](docs/local-ai.md), a free app that runs AI models on your own computer |
+| Screenshots and documents | Screenshots, and photos of screens, documents and receipts. It needs [LM Studio](docs/local-ai.md) too |
 
 New checks, and new versions of the ones you have, appear in the same place.
 
