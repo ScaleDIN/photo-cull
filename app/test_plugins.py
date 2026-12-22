@@ -7,6 +7,7 @@ import shutil
 import tempfile
 import threading
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
 import cv2
@@ -96,6 +97,28 @@ class Extra(unittest.TestCase):
                           "        os._exit(1)\n    return 1, 'ok'", 3)
         self.assertEqual(out[1:], [(1, "ok")] * 2)
         self.assertIsNone(r.trouble)
+
+    def test_soft_planes(self):
+        spec = importlib.util.spec_from_file_location("soft_planes", os.path.join(CATALOG, "soft-planes", "check.py"))
+        soft = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(soft)
+
+        def score(img):
+            out = soft.check(SimpleNamespace(pixels=cv2.cvtColor(img, cv2.COLOR_GRAY2RGB)))
+            return out and out[0]
+        sky = np.full((1600, 2400), 170, np.uint8)
+        plane = sky.copy()
+        for shape in ([(700, 800), (1500, 740), (1700, 800), (1500, 860)], [(1100, 780), (900, 400), (1000, 400), (1300, 780)],
+                      [(1100, 820), (900, 1200), (1000, 1200), (1300, 820)]):
+            cv2.fillPoly(plane, [np.array(shape)], 50, cv2.LINE_AA)
+        smoke = plane.copy()
+        cv2.circle(smoke, (400, 1200), 200, 250, -1)
+        smoke[900:1600, :800] = cv2.GaussianBlur(smoke, (0, 0), 12)[900:1600, :800]
+        self.assertGreater(score(plane), 60)
+        self.assertGreater(score(smoke), 60)
+        self.assertLess(score(cv2.GaussianBlur(plane, (0, 0), 2.5)), 40)
+        self.assertIsNone(score(sky))
+        self.assertIsNone(score(np.random.default_rng(1).integers(0, 255, (100, 150), np.uint8).repeat(16, 0).repeat(16, 1)))
 
     def test_unusable_folders(self):
         self.assertIsNone(self.add().problem)

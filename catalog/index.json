@@ -10,6 +10,17 @@
         "check.py": "eff685f65de6ce5102730192722ebff0b8e472866a9209723e5faf8775dea92d",
         "plugin.json": "6e549d8b392ab9868b8af85c67b7419b2f29729c7add2924e707378f66ca107b"
       }
+    },
+    {
+      "key": "soft-planes",
+      "title": "Soft planes",
+      "about": "For airshow photos: finds planes and helicopters against the sky that are out of focus or smeared by hot air. Smoke and clouds next to a sharp plane don't matter. It can miss slight movement blur, and it isn't meant for other kinds of photos.",
+      "version": "1.0.0",
+      "api": 1,
+      "files": {
+        "check.py": "8b7057c6ec7b3469cb87e201a2b0f5949ca567edf83df58a8dbfef888abc0c59",
+        "plugin.json": "a4fba1db4c67fe6c9b0abe5a751d575240c2aafb28353d3c1fab63314b2c202a"
+      }
     }
   ]
 }
