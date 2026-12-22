@@ -1,13 +1,15 @@
 # Photo Cull
 
-Photo Cull helps you clear out a large photo collection. It finds photos that are out of focus and photos that are
-duplicates, shows them to you in your browser, and lets you choose which to keep.
+Photo Cull helps you clear out a large photo collection. It finds photos that are out of focus or shaken, and
+photos that are duplicates. It shows them to you in your browser and lets you choose which to keep.
 
 - **You decide.** Nothing is marked for removal until you choose it.
+- **You can add extra checks,** such as [finding overexposed photos](#add-extra-checks).
 - **You can ask an AI for suggestions.** It's optional, and [works with the assistant you already use](#get-suggestions-from-an-ai-assistant).
 - **Nothing is deleted.** Photos you remove are moved to a separate folder, and you can put them back.
 - **It's private.** Everything runs on your own computer. Your photos are not uploaded anywhere.
-  It only contacts GitHub: to ask for a newer version when it starts, and for extra checks if you look for them.
+  The first start downloads what the app needs. After that, it asks GitHub for a newer version when it starts, and for
+  the list of extra checks when you open that tab. Nothing about you or your photos is sent.
 
 ![The Out of focus tab, showing the four softest photos with Keep and Remove buttons](docs/out-of-focus.jpg)
 
@@ -37,6 +39,8 @@ kept.
 
 The blurriest photos come first. Move the slider right to see more photos, or left to see only the worst ones.
 Choose **Keep** or **Remove** for each photo.
+
+Photos blurred by camera shake or movement are here too. They have a yellow note: **Looks shaken or blurred**.
 
 Some photos are too dark or too plain to judge, such as fog or an empty sky. Tick
 **Show only the photos that couldn't be judged** to see them.
@@ -70,6 +74,8 @@ chose.
 
 Photo Cull can look for other things too. These checks are optional, and you choose which ones to install.
 
+![The Extra checks tab, with an Install button next to the Overexposed check](docs/extra-checks.jpg)
+
 1. Open the **Extra checks** tab.
 2. Press **Install** next to the ones you want.
 3. Press **Check my photos for this now**, or choose a folder first if you haven't yet. Your choices are kept.
@@ -80,6 +86,8 @@ and you choose **Keep** or **Remove**. To turn a check off or uninstall it, pres
 | Check | What it finds |
 | --- | --- |
 | Overexposed | Photos with large pure white areas, such as a burnt-out sky |
+
+New checks, and new versions of the ones you have, appear in the same place.
 
 You can also [write your own](catalog/README.md). If someone gives you one, only use it if you trust them: it is a program
 that can do anything on your computer.
@@ -105,8 +113,8 @@ Good to know:
 
 ## Look closely at a photo
 
-Click any photo to open it. In a duplicate group, press Z to zoom in, then use the arrow keys to compare the same spot in each
-photo.
+Click any photo to open it. In a duplicate group, press Z to zoom in, then use the arrow keys to compare the same spot in
+each photo.
 
 ![The photo viewer, with buttons for previous, next, zoom, keep, remove and close](docs/viewer.jpg)
 
@@ -166,8 +174,9 @@ If you never see that line, your copy may be too old to update itself. Download 
 folder. To keep your choices, close the app and copy the `data` folder from the old folder to the new one.
 
 **What can it miss?**
-Slight camera shake, and one blurred person in an otherwise sharp photo, are easy to miss. Burst photos may not be grouped if
-the view changed a lot between shots. Check a photo yourself before you remove it.
+These are easy to miss: slight camera shake, one blurred person in an otherwise sharp photo, and a blurred subject in
+front of a plain background, such as a bird in flight. Burst photos may not be grouped if the view changed a lot between
+shots. Check a photo yourself before you remove it.
 
 ## For developers
 
