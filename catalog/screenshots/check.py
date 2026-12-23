@@ -54,7 +54,8 @@ def ask(pixels, seconds=9):
     except urllib.error.HTTPError as e:
         raise RuntimeError("LM Studio couldn't use the model: " + e.read(300).decode(errors="replace")) from e
     except TimeoutError as e:
-        raise RuntimeError("the model in LM Studio is too slow on this computer. Try a smaller one") from e
+        raise RuntimeError("the model in LM Studio is too slow. Make sure the graphics card is turned on, then close "
+                           "LM Studio completely and open it again. If that doesn't help, try a smaller model") from e
     except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError) as e:
         raise RuntimeError(f"the model in LM Studio gave no usable answer ({type(e).__name__})") from e
 

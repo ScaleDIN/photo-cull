@@ -2,7 +2,7 @@
   "key": "screenshots",
   "title": "Screenshots and documents (needs LM Studio)",
   "about": "Finds screenshots, and photos of screens, documents and receipts, so you can clear them out. It asks an AI model on your own computer, so LM Studio must be running with a model that can look at pictures. It also picks out memes and posters, and can miss menus, notes and cards. Look before you remove: it can't tell which ones you still need.",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "api": 1,
   "limit": 40
 }

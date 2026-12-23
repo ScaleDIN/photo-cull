@@ -45,6 +45,10 @@ Double-click **Check for local AI** again. It should say **Its local server: on*
 
 Keep LM Studio open while Photo Cull is checking.
 
+**Do you turn off your laptop's graphics card to save battery?** Turn it on before you open LM Studio. If LM Studio was
+already open, close it completely, including its icon next to the clock, and open it again. Otherwise it may not use the
+card, and checking can be many times slower.
+
 ## If something goes wrong
 
 | What you see | What to do |
@@ -53,6 +57,6 @@ Keep LM Studio open while Photo Cull is checking.
 | LM Studio has no model that can look at pictures | Download the suggested model. Not every model can look at pictures |
 | No model is loaded | Load the model in LM Studio |
 | The model won't load | Check that the graphics driver works (step 1), or choose a smaller model |
-| The model is too slow | It may not fit on your graphics card. Choose a smaller one, and close games and other heavy apps |
+| The model is too slow, or checking takes very long | Make sure your graphics card is turned on. Then close LM Studio completely, including its icon next to the clock, and open it again. If it's still slow, the model may not fit on your graphics card: choose a smaller one, and close games and other heavy apps |
 
 After you fix it, check the photos again. Photos that already have an answer aren't asked about twice.
