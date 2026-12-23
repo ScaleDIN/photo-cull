@@ -14,6 +14,7 @@ import update
 from plugins import Failed, view_for_plugins
 
 REMOVED = "_PhotoCull_Removed"
+MOVES = "put-back-list.jsonl"  # inside REMOVED: where the photos came from, in case the data folder is lost
 SKIP = {"@eadir", "#recycle", "#snapshot", "$recycle.bin", "system volume information", REMOVED.lower()}
 COMPANIONS = {".xmp", ".aae", ".mov", ".mp4"}  # sidecars and Live Photo clips follow their photo
 WORKERS = 8
@@ -150,6 +151,7 @@ class Library:
         if self.stop.is_set():
             self.status.update(phase="idle", message="Stopped before any photos were checked.")
             return
+        self.sync_moves()
         todo, raws, sigs = [], {}, {}
         runners = self.plugins.runners() if self.plugins else []
         full = set()  # photos that need the app's own checks; the others only need a plugin
@@ -448,21 +450,100 @@ class Library:
 
     # ---------- moving ----------
 
+    def _listed(self):
+        """The list beside the moved photos: (line, [(src, dst), ...]) for each photo. No pairs if a line can't be used."""
+        try:
+            with open(os.path.join(self.root, REMOVED, MOVES), encoding="utf-8", errors="replace") as f:
+                lines = [line for line in f.read().split("\n") if line.strip()]
+        except FileNotFoundError:
+            return []
+        out = []
+        for line in lines:
+            try:
+                pairs = [tuple(os.path.normpath(os.path.join(self.root, p)) for p in (src, os.path.join(REMOVED, dst)))
+                         for src, dst in json.loads(line)["files"]]
+                inside = all(self._within(src, self.root) and self._within(dst, os.path.join(self.root, REMOVED)) for src, dst in pairs)
+                out.append((line, pairs if inside else []))
+            except (ValueError, KeyError, TypeError):  # cut short, or changed by hand
+                out.append((line, []))
+        return out
+
+    @staticmethod
+    def _within(path, folder):
+        return os.path.normcase(path).startswith(os.path.join(os.path.normcase(folder), ""))
+
+    def _line(self, pairs):
+        # Relative, so that it still works if the drive gets another letter or the whole folder is moved
+        return json.dumps(dict(files=[[os.path.relpath(src, self.root), os.path.relpath(dst, os.path.join(self.root, REMOVED))]
+                                      for src, dst in pairs]))
+
+    def _list(self, photos):
+        with open(os.path.join(self.root, REMOVED, MOVES), "a", encoding="utf-8") as f:
+            for pairs in photos:
+                f.write("\n" + self._line(pairs))  # starts a new line, in case the last one was cut short
+
+    def _unlist(self, gone):
+        """Take files that are back in their place off the list."""
+        gone, file = {os.path.normcase(p) for p in gone}, os.path.join(self.root, REMOVED, MOVES)
+        try:
+            lines = []
+            for line, pairs in self._listed():
+                left = [p for p in pairs if os.path.normcase(p[1]) not in gone]
+                if left or not pairs:
+                    lines.append(line if left == pairs else self._line(left))
+            if lines:
+                with open(file + ".new", "w", encoding="utf-8") as f:
+                    f.write("\n".join(lines))
+                os.replace(file + ".new", file)
+            elif os.path.exists(file):
+                os.remove(file)
+        except OSError:
+            pass  # files that are no longer in REMOVED are ignored when the list is read
+
+    def sync_moves(self):
+        """Learn about moved photos from the list if the saved results don't know them, and the other way round."""
+        if not os.path.isdir(os.path.join(self.root, REMOVED)):
+            return
+        try:
+            listed = [pairs for _, pairs in self._listed()]
+            with self.lock:
+                rows = [dict(r) for r in self.db.execute("SELECT * FROM moves WHERE state='moved' ORDER BY id")]
+            known, on_list = {os.path.normcase(m["dst"]) for m in rows}, {os.path.normcase(p[1]) for pairs in listed for p in pairs}
+            for pairs in reversed(listed):  # if a name was used twice, the last move counts
+                new = [p for p in pairs if os.path.normcase(p[1]) not in known and os.path.exists(p[1])]
+                if not new:
+                    continue
+                known.update(os.path.normcase(p[1]) for p in new)
+                with self.lock, self.db:
+                    self.db.execute("INSERT OR IGNORE INTO shots(path,files,sig,seen,removed) VALUES(?,'[]','',0,1)", (pairs[0][0],))
+                    sid = self.db.execute("SELECT id FROM shots WHERE path=?", (pairs[0][0],)).fetchone()[0]
+                    self.db.executemany("INSERT INTO moves(shot,src,dst,at,state) VALUES(?,?,?,?,'moved')",
+                                        [(sid, src, dst, time.time()) for src, dst in new])
+            missing = {}  # moved by version 8 or older
+            for m in rows:
+                if os.path.normcase(m["dst"]) not in on_list and os.path.exists(m["dst"]):
+                    missing.setdefault(m["shot"], []).append((m["src"], m["dst"]))
+            if missing:
+                self._list(missing.values())
+        except OSError:
+            pass  # tried again at the next check
+
     def move_marked(self):
         """Rename rejected photos into REMOVED on the same share. Never deletes or overwrites."""
         moved, problems = 0, []
         for s in self._rows("decision='remove'"):
             folder, files = os.path.dirname(s["path"]), json.loads(s["files"])
             target = os.path.join(self.root, REMOVED, os.path.relpath(folder, self.root))
-            done = []
+            done, pairs, stuck = [], [], set()
             try:
                 for name, size, mtime in files:
                     st = os.stat(os.path.join(folder, name))
                     if st.st_size != size or abs(st.st_mtime - mtime) > 2:
                         raise OSError(f"{name} changed since the scan")
                 os.makedirs(target, exist_ok=True)
-                for name, _, _ in files:
-                    src, dst = os.path.join(folder, name), self._free(os.path.join(target, name))
+                pairs = [(os.path.join(folder, name), self._free(os.path.join(target, name))) for name, _, _ in files]
+                self._list([pairs])
+                for src, dst in pairs:
                     with self.lock, self.db:  # written down before the file moves
                         mid = self.db.execute("INSERT INTO moves(shot,src,dst,at,state) VALUES(?,?,?,?,'moved')",
                                               (s["id"], src, dst, time.time())).lastrowid
@@ -480,7 +561,8 @@ class Library:
                         with self.lock, self.db:
                             self.db.execute("DELETE FROM moves WHERE id=?", (mid,))
                     except OSError:
-                        pass
+                        stuck.add(dst)
+                self._unlist([dst for _, dst in pairs if dst not in stuck])
                 problems.append(f"{s['path']}: {e}")
         return dict(moved=moved, problems=problems)
 
@@ -497,7 +579,7 @@ class Library:
         """Put every moved photo back where it came from."""
         with self.lock:
             rows = [dict(r) for r in self.db.execute("SELECT * FROM moves WHERE state='moved' ORDER BY id DESC")]
-        problems, bad, shots = [], set(), set()
+        problems, bad, shots, back = [], set(), set(), []
         for m in rows:
             shots.add(m["shot"])
             try:
@@ -510,9 +592,11 @@ class Library:
                     raise OSError("no longer in the removed folder")
                 with self.lock, self.db:
                     self.db.execute("UPDATE moves SET state='restored' WHERE id=?", (m["id"],))
+                back.append(m["dst"])
             except OSError as e:
                 bad.add(m["shot"])
                 problems.append(f"{m['src']}: {e}")
         with self.lock, self.db:
             self.db.executemany("UPDATE shots SET removed=0,decision=NULL WHERE id=?", [(i,) for i in shots - bad])
+        self._unlist(back)
         return dict(restored=len(shots - bad), problems=problems)

@@ -15,7 +15,7 @@ import numpy as np
 from PIL import Image
 
 import analyze
-from library import REMOVED, Library
+from library import MOVES, REMOVED, Library
 from photo_cull import App, Handler, find_port
 
 
@@ -336,6 +336,7 @@ class Workflow(unittest.TestCase):
         self.lib.decide({self.all[n]["id"]: "remove" for n in ("p1.jpg", "soft.jpg")})
         self.assertEqual(self.lib.move_marked(), dict(moved=2, problems=[]))
         after = tree(self.root)
+        self.assertTrue(after.pop(f"{REMOVED}/{MOVES}"))
         self.assertEqual(sorted(k for k in after if k.startswith(REMOVED)), sorted(
             f"{REMOVED}/{p}" for p in ("trip/soft.jpg", "pair/p1.jpg", "pair/p1.ARW", "pair/p1.xmp", "pair/p1.ARW.xmp")))
         self.assertIn("pair/notes.txt", after)
@@ -344,6 +345,86 @@ class Workflow(unittest.TestCase):
         self.assertEqual(self.lib.status["total"], 1)  # only the broken file is retried
         self.assertEqual(self.lib.restore(), dict(restored=2, problems=[]))
         self.assertEqual(tree(self.root), before)
+
+    def lose_data(self, root=None):
+        """Start again with an empty data folder, as if the old one was deleted."""
+        self.lib.db.close()
+        self.lib = Library(root or self.root, tempfile.mkdtemp(dir=self.tmp))
+        self.lib.sync_moves()  # what a check does first
+
+    def test_put_back_without_the_data_folder(self):
+        before = tree(self.root)
+        self.lib.decide({self.all[n]["id"]: "remove" for n in ("p1.jpg", "soft.jpg")})
+        self.lib.move_marked()
+        elsewhere = os.path.join(self.tmp, "other drive")
+        os.rename(self.root, elsewhere)
+        self.lose_data(elsewhere)
+        self.assertEqual(self.lib.summary()["moved"], 2)
+        self.lib.sync_moves()
+        self.assertEqual(self.lib.summary()["moved"], 2)
+        self.assertEqual(self.lib.restore(), dict(restored=2, problems=[]))
+        self.assertEqual(tree(elsewhere), before)
+        self.lib.scan(["Astro*"])
+        self.assertIn("soft.jpg", {s["name"] for s in self.lib.blurry(101, 0, False)})
+
+    def test_scan_finds_photos_moved_before(self):
+        self.lib.decide({self.all["soft.jpg"]["id"]: "remove"})
+        self.lib.move_marked()
+        self.lib.db.close()
+        self.lib = Library(self.root, os.path.join(self.tmp, "data2"))
+        self.lib.scan(["Astro*"])
+        self.assertEqual(self.lib.summary()["moved"], 1)
+        self.assertNotIn("soft.jpg", {s["name"] for s in self.lib.blurry(101, 0, False)})
+
+    def test_moves_from_older_versions_get_a_list(self):
+        before = tree(self.root)
+        self.lib.decide({self.all["p1.jpg"]["id"]: "remove"})
+        self.lib.move_marked()
+        os.remove(os.path.join(self.root, REMOVED, MOVES))
+        self.lib.sync_moves()
+        self.lose_data()
+        self.assertEqual(self.lib.restore(), dict(restored=1, problems=[]))
+        self.assertEqual(tree(self.root), before)
+
+    def test_damaged_list_of_moves(self):
+        self.lib.decide({self.all["soft.jpg"]["id"]: "remove"})
+        self.lib.move_marked()
+        file = os.path.join(self.root, REMOVED, MOVES)
+        with open(file, encoding="utf-8") as f:
+            good = f.read()
+        outside = os.path.join(self.tmp, "outside.jpg")
+        with open(outside, "w") as f:
+            f.write("not ours")
+        lines = [json.dumps(dict(files=f)) for f in ([["../stolen.jpg", "trip/soft.jpg"]], [["a.jpg", "../../outside.jpg"]],
+                                                     [[outside, outside]], [["gone.jpg", "gone.jpg"]], [[1, 2]], 5)]
+        with open(file, "w", encoding="utf-8") as f:
+            f.write("\n".join([*lines, "[]", good[:20]]) + good)
+        self.lose_data()
+        self.assertEqual(self.lib.summary()["moved"], 1)
+        self.assertEqual(self.lib.restore(), dict(restored=1, problems=[]))
+        self.assertTrue(os.path.exists(os.path.join(self.root, "trip", "soft.jpg")))
+        self.assertTrue(os.path.exists(outside))
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "stolen.jpg")))
+
+    def test_list_keeps_what_could_not_be_put_back(self):
+        self.lib.decide({self.all[n]["id"]: "remove" for n in ("sharp.jpg", "soft.jpg")})
+        self.lib.move_marked()
+        src = os.path.join(self.root, "trip", "sharp.jpg")
+        with open(src, "w") as f:
+            f.write("new file")
+        self.assertEqual(self.lib.restore()["restored"], 1)
+        self.lose_data()
+        self.assertEqual(self.lib.summary()["moved"], 1)
+        os.remove(src)
+        self.assertEqual(self.lib.restore(), dict(restored=1, problems=[]))
+        self.assertGreater(os.path.getsize(src), 1000)
+
+    def test_no_move_without_the_list(self):
+        self.lib.decide({self.all["soft.jpg"]["id"]: "remove"})
+        with mock.patch.object(self.lib, "_list", side_effect=PermissionError("locked")):
+            r = self.lib.move_marked()
+        self.assertEqual((r["moved"], len(r["problems"])), (0, 1))
+        self.assertTrue(os.path.exists(os.path.join(self.root, "trip", "soft.jpg")))
 
     def test_changed_or_occupied_files_are_safe(self):
         soft = os.path.join(self.root, "trip", "soft.jpg")

@@ -1,4 +1,4 @@
 {
-  "version": 8,
-  "notes": "Sharp photos in fog are now recognised as sharp more often, and strong camera shake is found even if most of the photo is empty sky. Press Check these photos again: the photos this may affect are checked once more. Your choices are kept."
+  "version": 9,
+  "notes": "Put back now works even if the app's data folder is lost, because a list of moved photos is kept next to them. If you moved photos before, check that folder once more to make the list."
 }

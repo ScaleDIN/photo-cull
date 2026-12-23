@@ -67,7 +67,8 @@ A yellow note on a group tells you to look more closely:
 Check your choices, then press **Move**. The photos go to a folder named `_PhotoCull_Removed` inside the folder you
 chose.
 
-- **To undo:** press **Put back**. It returns every photo that was moved from this folder.
+- **To undo:** press **Put back**. It returns every photo that was moved from this folder. Leave the file
+  `put-back-list.jsonl` in `_PhotoCull_Removed`: it says where each photo came from.
 - **To free up space:** delete `_PhotoCull_Removed` yourself when you are sure. That can't be undone in the app.
 
 ## Add extra checks
@@ -160,7 +161,9 @@ or close the app, and check the same folder later to continue.
 
 **Where are my choices saved?**
 In the `data` folder next to the app, along with small copies of your photos for display. If you delete `data`, you lose
-your choices and the **Put back** button. Photos you already moved stay in `_PhotoCull_Removed`.
+your choices, but you can still put moved photos back: choose the same folder, press **Check these photos**, open
+**3. Remove** and press **Put back**. This needs version 9 or newer. If you moved photos with an older version, check that
+folder once more before you delete `data`.
 
 **A photo was judged wrongly. How can I find out why?**
 Each time it checks photos, the app writes what it measured to `data\check-log.jsonl`. Send that file along if you
